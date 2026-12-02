@@ -1,0 +1,337 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { ExternalLink, Link2, Plus, Save, Trash2, UserPlus } from "lucide-react";
+import { createClient } from "@/lib/supabase/client";
+import {
+  ErrorBanner,
+  LoadingSpinner,
+  SuccessBanner,
+} from "@/components/ui/StatusBanner";
+import type { EvaluatorProfile } from "@/types/database";
+
+/**
+ * Admin component to add, update meeting links, and remove evaluators for a single event.
+ */
+export function EvaluatorManager({ eventId }: { eventId: string }) {
+  const [evaluators, setEvaluators] = useState<EvaluatorProfile[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [meetingLink, setMeetingLink] = useState("");
+
+  const loadEvaluators = useCallback(async () => {
+    const supabase = createClient();
+    const { data, error: fetchErr } = await supabase
+      .from("evaluators")
+      .select("*")
+      .eq("event_id", eventId)
+      .order("created_at", { ascending: true });
+
+    if (fetchErr) {
+      setError(fetchErr.message);
+    } else {
+      setEvaluators((data ?? []) as EvaluatorProfile[]);
+    }
+    setLoading(false);
+  }, [eventId]);
+
+  useEffect(() => {
+    let active = true;
+    const supabase = createClient();
+    supabase
+      .from("evaluators")
+      .select("*")
+      .eq("event_id", eventId)
+      .order("created_at", { ascending: true })
+      .then(({ data, error: fetchErr }) => {
+        if (!active) return;
+        if (fetchErr) {
+          setError(fetchErr.message);
+        } else {
+          setEvaluators((data ?? []) as EvaluatorProfile[]);
+        }
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [eventId]);
+
+  const handleCreateEvaluator = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSubmitting(true);
+    setError(null);
+    setSuccess(null);
+
+    try {
+      const res = await fetch("/api/admin/evaluators", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          eventId,
+          name,
+          email,
+          password,
+          meetingLink,
+        }),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        setError(data.error ?? "Could not add evaluator.");
+      } else {
+        setName("");
+        setEmail("");
+        setPassword("");
+        setMeetingLink("");
+        setSuccess(
+          `Evaluator "${data.evaluator.name}" created! Share their email and password so they can sign in at Evaluator Login.`
+        );
+        await loadEvaluators();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Network error.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleUpdateEvaluator = async (ev: EvaluatorProfile) => {
+    setSavingId(ev.id);
+    setError(null);
+    setSuccess(null);
+
+    try {
+      const res = await fetch("/api/admin/evaluators", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: ev.id,
+          name: ev.name,
+          meetingLink: ev.meeting_link,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Could not update evaluator.");
+      } else {
+        setSuccess(`Updated "${ev.name}".`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Network error.");
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleDeleteEvaluator = async (ev: EvaluatorProfile) => {
+    const ok = window.confirm(
+      `Remove evaluator "${ev.name}" from this event? Their assigned slots will also be removed.`
+    );
+    if (!ok) return;
+
+    setError(null);
+    setSuccess(null);
+    try {
+      const res = await fetch(`/api/admin/evaluators?id=${encodeURIComponent(ev.id)}`, {
+        method: "DELETE",
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Could not remove evaluator.");
+      } else {
+        setSuccess(`Removed "${ev.name}".`);
+        await loadEvaluators();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Network error.");
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+          Event Evaluators ({evaluators.length})
+        </h2>
+        <p className="text-sm text-slate-600 dark:text-slate-300">
+          Add judges for this event with their login credentials and online meeting link
+          (Google Meet, Zoom, Teams, etc.).
+        </p>
+      </div>
+
+      <ErrorBanner message={error} onDismiss={() => setError(null)} />
+      <SuccessBanner message={success} onDismiss={() => setSuccess(null)} />
+
+      {/* Add Evaluator Form */}
+      <form
+        onSubmit={handleCreateEvaluator}
+        className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-slate-800 dark:bg-slate-900"
+      >
+        <h3 className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white">
+          <UserPlus className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
+          Add Evaluator
+        </h3>
+
+        <div className="mt-4 grid gap-4 sm:grid-cols-2">
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Full Name *
+            </label>
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Dr. Priya Sharma"
+              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Email *
+            </label>
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="judge1@example.com"
+              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Password (min 6 chars) *
+            </label>
+            <input
+              type="text"
+              required
+              minLength={6}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Temporary password"
+              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Online Meeting Link
+            </label>
+            <input
+              type="url"
+              value={meetingLink}
+              onChange={(e) => setMeetingLink(e.target.value)}
+              placeholder="https://meet.google.com/abc-defg-hij"
+              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+          </div>
+        </div>
+
+        <button
+          type="submit"
+          disabled={submitting}
+          className="mt-4 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700 disabled:opacity-50"
+        >
+          <Plus className="h-4 w-4" />
+          {submitting ? "Creating Evaluator..." : "Add Evaluator"}
+        </button>
+      </form>
+
+      {/* Evaluators List */}
+      {loading ? (
+        <LoadingSpinner label="Loading evaluators..." />
+      ) : evaluators.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900">
+          No evaluators added for this event yet.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {evaluators.map((ev) => (
+            <div
+              key={ev.id}
+              className="grid items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-[1fr_1fr_1.4fr_auto] dark:border-slate-800 dark:bg-slate-900"
+            >
+              <input
+                type="text"
+                value={ev.name}
+                onChange={(e) =>
+                  setEvaluators((prev) =>
+                    prev.map((item) =>
+                      item.id === ev.id ? { ...item, name: e.target.value } : item
+                    )
+                  )
+                }
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+
+              <div className="truncate text-sm text-slate-600 dark:text-slate-300">
+                {ev.email}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Link2 className="h-4 w-4 shrink-0 text-slate-400" />
+                <input
+                  type="url"
+                  value={ev.meeting_link}
+                  onChange={(e) =>
+                    setEvaluators((prev) =>
+                      prev.map((item) =>
+                        item.id === ev.id
+                          ? { ...item, meeting_link: e.target.value }
+                          : item
+                      )
+                    )
+                  }
+                  placeholder="https://meet.google.com/..."
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+                {ev.meeting_link && (
+                  <a
+                    href={ev.meeting_link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="Open meeting link"
+                    className="rounded-lg border border-slate-200 p-2 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
+                  >
+                    <ExternalLink className="h-4 w-4" />
+                  </a>
+                )}
+              </div>
+
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleUpdateEvaluator(ev)}
+                  disabled={savingId === ev.id}
+                  className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-50 dark:bg-indigo-600 dark:hover:bg-indigo-700"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {savingId === ev.id ? "Saving..." : "Save"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteEvaluator(ev)}
+                  aria-label={`Remove ${ev.name}`}
+                  className="rounded-xl border border-red-200 p-2 text-red-600 hover:bg-red-50 dark:border-red-900/50 dark:text-red-400 dark:hover:bg-red-950/40"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,80 @@
+import { notFound } from "next/navigation";
+import { requireEvaluator } from "@/lib/auth/session";
+import { createClient } from "@/lib/supabase/server";
+import { EvaluationSheet } from "@/components/evaluator/EvaluationSheet";
+import type { EvaluationCriterion, Team } from "@/types/database";
+
+export default async function EvaluateSlotPage({
+  params,
+}: {
+  params: Promise<{ slotId: string }>;
+}) {
+  const session = await requireEvaluator();
+  const { slotId } = await params;
+  const supabase = await createClient();
+
+  const { data: slot } = await supabase
+    .from("slots")
+    .select("*")
+    .eq("id", slotId)
+    .maybeSingle();
+
+  if (!slot) notFound();
+
+  const { data: evaluator } = await supabase
+    .from("evaluators")
+    .select("*")
+    .eq("id", slot.evaluator_id)
+    .eq("user_id", session.userId)
+    .maybeSingle();
+
+  if (!evaluator) notFound();
+
+  const [eventRes, teamRes, criteriaRes, evalRes] = await Promise.all([
+    supabase.from("events").select("id, name").eq("id", slot.event_id).single(),
+    supabase.from("teams").select("*").eq("id", slot.team_id).single(),
+    supabase
+      .from("evaluation_criteria")
+      .select("*")
+      .eq("event_id", slot.event_id)
+      .order("sort_order", { ascending: true }),
+    supabase
+      .from("evaluations")
+      .select("id, feedback, is_submitted")
+      .eq("slot_id", slot.id)
+      .maybeSingle(),
+  ]);
+
+  if (!eventRes.data || !teamRes.data) notFound();
+
+  const initialScores: Record<string, number> = {};
+  if (evalRes.data) {
+    const { data: scoreRows } = await supabase
+      .from("evaluation_scores")
+      .select("criterion_id, score")
+      .eq("evaluation_id", evalRes.data.id);
+
+    for (const row of scoreRows ?? []) {
+      initialScores[row.criterion_id] = Number(row.score);
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
+      <EvaluationSheet
+        slotId={slot.id}
+        eventId={slot.event_id}
+        eventName={eventRes.data.name}
+        evaluatorId={evaluator.id}
+        meetingLink={evaluator.meeting_link}
+        slotDate={slot.slot_date}
+        startTime={slot.start_time}
+        endTime={slot.end_time}
+        team={teamRes.data as Team}
+        criteria={(criteriaRes.data ?? []) as EvaluationCriterion[]}
+        initialEvaluation={evalRes.data}
+        initialScores={initialScores}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,216 @@
+import { NextResponse } from "next/server";
+import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
+
+async function verifyAdminCaller() {
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) return null;
+
+  const { data: adminRow } = await supabase
+    .from("admin_users")
+    .select("user_id")
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  return adminRow ? user : null;
+}
+
+export async function POST(request: Request) {
+  try {
+    const adminCaller = await verifyAdminCaller();
+    if (!adminCaller) {
+      return NextResponse.json({ error: "Admin access required." }, { status: 403 });
+    }
+
+    const body = await request.json();
+    const eventId = String(body.eventId ?? "").trim();
+    const name = String(body.name ?? "").trim();
+    const email = String(body.email ?? "").trim().toLowerCase();
+    const password = String(body.password ?? "");
+    const meetingLink = String(body.meetingLink ?? "").trim();
+
+    if (!eventId || !name || !email || password.length < 6) {
+      return NextResponse.json(
+        { error: "Name, email, and a password of at least 6 characters are required." },
+        { status: 400 }
+      );
+    }
+
+    const adminClient = createAdminClient();
+
+    // Prevent reusing an admin email as an evaluator
+    const { data: adminConflict } = await adminClient
+      .from("admin_users")
+      .select("user_id")
+      .eq("email", email)
+      .maybeSingle();
+
+    if (adminConflict) {
+      return NextResponse.json(
+        { error: "That email belongs to an Admin account. Use a separate email for evaluators." },
+        { status: 400 }
+      );
+    }
+
+    // Create Auth user (or reuse if user already exists in Auth)
+    let userId: string | null = null;
+    const { data: created, error: createErr } = await adminClient.auth.admin.createUser({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: { name },
+    });
+
+    if (created?.user) {
+      userId = created.user.id;
+    } else if (createErr) {
+      const { data: listData } = await adminClient.auth.admin.listUsers({
+        page: 1,
+        perPage: 1000,
+      });
+      const existing = listData?.users.find(
+        (u) => u.email?.toLowerCase() === email
+      );
+      if (!existing) {
+        return NextResponse.json({ error: createErr.message }, { status: 400 });
+      }
+      userId = existing.id;
+      await adminClient.auth.admin.updateUserById(userId, {
+        password,
+        user_metadata: { name },
+      });
+    }
+
+    if (!userId) {
+      return NextResponse.json(
+        { error: "Could not provision evaluator account." },
+        { status: 500 }
+      );
+    }
+
+    const { data: inserted, error: insertErr } = await adminClient
+      .from("evaluators")
+      .insert({
+        event_id: eventId,
+        user_id: userId,
+        name,
+        email,
+        meeting_link: meetingLink,
+      })
+      .select("*")
+      .single();
+
+    if (insertErr) {
+      return NextResponse.json({ error: insertErr.message }, { status: 400 });
+    }
+
+    return NextResponse.json({ evaluator: inserted }, { status: 201 });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to create evaluator." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(request: Request) {
+  try {
+    const adminCaller = await verifyAdminCaller();
+    if (!adminCaller) {
+      return NextResponse.json({ error: "Admin access required." }, { status: 403 });
+    }
+
+    const body = await request.json();
+    const id = String(body.id ?? "").trim();
+    const name = String(body.name ?? "").trim();
+    const meetingLink = String(body.meetingLink ?? "").trim();
+
+    if (!id || !name) {
+      return NextResponse.json(
+        { error: "Evaluator id and name are required." },
+        { status: 400 }
+      );
+    }
+
+    const adminClient = createAdminClient();
+    const { data, error } = await adminClient
+      .from("evaluators")
+      .update({ name, meeting_link: meetingLink })
+      .eq("id", id)
+      .select("*")
+      .single();
+
+    if (error) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
+
+    return NextResponse.json({ evaluator: data });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to update evaluator." },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(request: Request) {
+  try {
+    const adminCaller = await verifyAdminCaller();
+    if (!adminCaller) {
+      return NextResponse.json({ error: "Admin access required." }, { status: 403 });
+    }
+
+    const { searchParams } = new URL(request.url);
+    const id = searchParams.get("id");
+    if (!id) {
+      return NextResponse.json({ error: "Evaluator id is required." }, { status: 400 });
+    }
+
+    const adminClient = createAdminClient();
+    const { data: existing } = await adminClient
+      .from("evaluators")
+      .select("id, user_id")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (!existing) {
+      return NextResponse.json({ error: "Evaluator not found." }, { status: 404 });
+    }
+
+    const { error: delErr } = await adminClient
+      .from("evaluators")
+      .delete()
+      .eq("id", id);
+
+    if (delErr) {
+      return NextResponse.json({ error: delErr.message }, { status: 400 });
+    }
+
+    // Delete Auth user only if they are no longer an evaluator in any other event or an admin
+    const [{ count: otherEvalCount }, { count: adminCount }] = await Promise.all([
+      adminClient
+        .from("evaluators")
+        .select("*", { count: "exact", head: true })
+        .eq("user_id", existing.user_id),
+      adminClient
+        .from("admin_users")
+        .select("*", { count: "exact", head: true })
+        .eq("user_id", existing.user_id),
+    ]);
+
+    if ((otherEvalCount ?? 0) === 0 && (adminCount ?? 0) === 0) {
+      await adminClient.auth.admin.deleteUser(existing.user_id);
+    }
+
+    return NextResponse.json({ ok: true });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to remove evaluator." },
+      { status: 500 }
+    );
+  }
+}

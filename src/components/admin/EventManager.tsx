@@ -1,0 +1,416 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import {
+  Archive,
+  Calendar,
+  Clock,
+  FolderOpen,
+  Plus,
+  RotateCcw,
+  Trash2,
+} from "lucide-react";
+import { createClient } from "@/lib/supabase/client";
+import {
+  ErrorBanner,
+  LoadingSpinner,
+  SuccessBanner,
+} from "@/components/ui/StatusBanner";
+import type { HackathonEvent } from "@/types/database";
+
+const MAX_ACTIVE_EVENTS = 3;
+
+/**
+ * Admin Hub component to create and manage up to 3 active hackathon events at once.
+ */
+export function EventManager({ adminUserId }: { adminUserId: string }) {
+  const [events, setEvents] = useState<HackathonEvent[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+
+  const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
+  const [eventDate, setEventDate] = useState(
+    new Date().toISOString().slice(0, 10)
+  );
+  const [startTime, setStartTime] = useState("10:00");
+  const [minutesPerTeam, setMinutesPerTeam] = useState(10);
+  const [gapMinutes, setGapMinutes] = useState(2);
+
+  const loadEvents = useCallback(async (withSpinner = false) => {
+    if (withSpinner) setLoading(true);
+    const supabase = createClient();
+    const { data, error: fetchErr } = await supabase
+      .from("events")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (fetchErr) {
+      setError(fetchErr.message);
+    } else {
+      setError(null);
+      setEvents((data ?? []) as HackathonEvent[]);
+    }
+    setLoading(false);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const supabase = createClient();
+    supabase
+      .from("events")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .then(({ data, error: fetchErr }) => {
+        if (!active) return;
+        if (fetchErr) {
+          setError(fetchErr.message);
+        } else {
+          setEvents((data ?? []) as HackathonEvent[]);
+        }
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const activeEvents = events.filter((e) => e.status === "active");
+  const archivedEvents = events.filter((e) => e.status === "archived");
+  const canCreateMore = activeEvents.length < MAX_ACTIVE_EVENTS;
+
+  const handleCreateEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canCreateMore) {
+      setError("You already have 3 active events. Archive or delete one first.");
+      return;
+    }
+
+    setSaving(true);
+    setError(null);
+    setSuccess(null);
+
+    const supabase = createClient();
+    const { error: insertErr } = await supabase.from("events").insert({
+      name: name.trim(),
+      description: description.trim() || null,
+      event_date: eventDate || null,
+      start_time: startTime || null,
+      minutes_per_team: Number(minutesPerTeam) || 10,
+      gap_minutes: Number(gapMinutes) || 0,
+      status: "active",
+      created_by: adminUserId,
+    });
+
+    if (insertErr) {
+      setError(insertErr.message);
+    } else {
+      setName("");
+      setDescription("");
+      setSuccess("Event created with 5 default scoring criteria! Open it below to customize.");
+      await loadEvents();
+    }
+    setSaving(false);
+  };
+
+  const handleToggleStatus = async (ev: HackathonEvent) => {
+    const nextStatus = ev.status === "active" ? "archived" : "active";
+    if (nextStatus === "active" && !canCreateMore) {
+      setError("Cannot restore: you already have 3 active events.");
+      return;
+    }
+
+    setError(null);
+    const supabase = createClient();
+    const { error: updateErr } = await supabase
+      .from("events")
+      .update({ status: nextStatus })
+      .eq("id", ev.id);
+
+    if (updateErr) {
+      setError(updateErr.message);
+    } else {
+      await loadEvents();
+    }
+  };
+
+  const handleDeleteEvent = async (ev: HackathonEvent) => {
+    const ok = window.confirm(
+      `Delete "${ev.name}"? This removes all teams, evaluators, slots, and scores inside this event.`
+    );
+    if (!ok) return;
+
+    setError(null);
+    const supabase = createClient();
+    const { error: deleteErr } = await supabase.from("events").delete().eq("id", ev.id);
+    if (deleteErr) {
+      setError(deleteErr.message);
+    } else {
+      setSuccess(`Deleted event "${ev.name}".`);
+      await loadEvents();
+    }
+  };
+
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 sm:text-3xl dark:text-white">
+            Admin Event Hub
+          </h1>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+            Organize up to <strong>3 active hackathon events</strong> at a time. Each event
+            has its own teams, evaluators, criteria, slots, and results.
+          </p>
+        </div>
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm font-semibold text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300">
+          Active Events: {activeEvents.length} / {MAX_ACTIVE_EVENTS}
+        </div>
+      </div>
+
+      <ErrorBanner message={error} onDismiss={() => setError(null)} />
+      <SuccessBanner message={success} onDismiss={() => setSuccess(null)} />
+
+      {/* Create Event Card */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-slate-800 dark:bg-slate-900">
+        <h2 className="flex items-center gap-2 text-lg font-bold text-slate-900 dark:text-white">
+          <Plus className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
+          Create New Event
+        </h2>
+
+        {!canCreateMore && (
+          <p className="mt-2 text-sm text-amber-600 dark:text-amber-400">
+            Maximum 3 active events reached. Archive or delete one below to create another.
+          </p>
+        )}
+
+        <form onSubmit={handleCreateEvent} className="mt-4 grid gap-4 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+              Event Name *
+            </label>
+            <input
+              type="text"
+              required
+              disabled={!canCreateMore || saving}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. FinTech Hackathon 2026"
+              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+              Description (Optional)
+            </label>
+            <input
+              type="text"
+              disabled={!canCreateMore || saving}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Short summary for this event track or round"
+              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+              Event Date
+            </label>
+            <input
+              type="date"
+              disabled={!canCreateMore || saving}
+              value={eventDate}
+              onChange={(e) => setEventDate(e.target.value)}
+              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+              Default Start Time
+            </label>
+            <input
+              type="time"
+              disabled={!canCreateMore || saving}
+              value={startTime}
+              onChange={(e) => setStartTime(e.target.value)}
+              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+              Minutes per Team
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={180}
+              disabled={!canCreateMore || saving}
+              value={minutesPerTeam}
+              onChange={(e) => setMinutesPerTeam(Number(e.target.value))}
+              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+              Gap Between Teams (Minutes)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={60}
+              disabled={!canCreateMore || saving}
+              value={gapMinutes}
+              onChange={(e) => setGapMinutes(Number(e.target.value))}
+              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+          </div>
+
+          <div className="sm:col-span-2">
+            <button
+              type="submit"
+              disabled={!canCreateMore || saving}
+              className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-indigo-700 disabled:opacity-50"
+            >
+              <Plus className="h-4 w-4" />
+              {saving ? "Creating Event..." : "Create Event"}
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* Active Events List */}
+      <section className="space-y-4">
+        <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+          Active Events
+        </h2>
+
+        {loading ? (
+          <LoadingSpinner label="Loading your events..." />
+        ) : activeEvents.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
+            No active events yet. Create your first hackathon event above!
+          </div>
+        ) : (
+          <div className="grid gap-4 md:grid-cols-3">
+            {activeEvents.map((ev) => (
+              <div
+                key={ev.id}
+                className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900"
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                      {ev.name}
+                    </h3>
+                    <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                      Active
+                    </span>
+                  </div>
+                  {ev.description && (
+                    <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">
+                      {ev.description}
+                    </p>
+                  )}
+                  <div className="mt-4 space-y-1 text-xs text-slate-500 dark:text-slate-400">
+                    <div className="flex items-center gap-1.5">
+                      <Calendar className="h-3.5 w-3.5" />
+                      <span>{ev.event_date || "Date not set"}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Clock className="h-3.5 w-3.5" />
+                      <span>
+                        {ev.start_time ? ev.start_time.slice(0, 5) : "--:--"} ·{" "}
+                        {ev.minutes_per_team}m + {ev.gap_minutes}m gap
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="mt-5 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4 dark:border-slate-800">
+                  <Link
+                    href={`/admin/events/${ev.id}`}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-3 py-2 text-xs font-semibold text-white transition hover:bg-indigo-700"
+                  >
+                    <FolderOpen className="h-3.5 w-3.5" />
+                    Manage Event
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleStatus(ev)}
+                    title="Archive event"
+                    className="rounded-xl border border-slate-200 p-2 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <Archive className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteEvent(ev)}
+                    title="Delete event"
+                    className="rounded-xl border border-red-200 p-2 text-red-600 hover:bg-red-50 dark:border-red-900/50 dark:text-red-400 dark:hover:bg-red-950/40"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Archived Events */}
+      {archivedEvents.length > 0 && (
+        <section className="space-y-3">
+          <h2 className="text-base font-bold text-slate-700 dark:text-slate-300">
+            Archived Events ({archivedEvents.length})
+          </h2>
+          <div className="grid gap-3 md:grid-cols-3">
+            {archivedEvents.map((ev) => (
+              <div
+                key={ev.id}
+                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-900/60"
+              >
+                <div className="min-w-0">
+                  <Link
+                    href={`/admin/events/${ev.id}/results`}
+                    className="block truncate text-sm font-semibold text-slate-800 hover:underline dark:text-slate-200"
+                  >
+                    {ev.name}
+                  </Link>
+                  <span className="text-xs text-slate-500">
+                    {ev.event_date || "No date"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleStatus(ev)}
+                    title="Restore to active"
+                    className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteEvent(ev)}
+                    title="Delete permanently"
+                    className="rounded-lg border border-red-200 bg-white p-1.5 text-red-600 hover:bg-red-50 dark:border-red-900/50 dark:bg-slate-800 dark:text-red-400"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}

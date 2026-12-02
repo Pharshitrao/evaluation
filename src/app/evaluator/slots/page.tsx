@@ -1,0 +1,73 @@
+import { requireEvaluator } from "@/lib/auth/session";
+import { createClient } from "@/lib/supabase/server";
+import {
+  EvaluatorSlotsList,
+  type EvaluatorSlotItem,
+} from "@/components/evaluator/EvaluatorSlotsList";
+
+export default async function EvaluatorSlotsPage() {
+  const session = await requireEvaluator();
+  const supabase = await createClient();
+
+  const { data: evaluatorRows } = await supabase
+    .from("evaluators")
+    .select("id, event_id, name, meeting_link")
+    .eq("user_id", session.userId);
+
+  const evaluatorMap = new Map(
+    (evaluatorRows ?? []).map((e) => [e.id, e])
+  );
+  const evaluatorIds = (evaluatorRows ?? []).map((e) => e.id);
+
+  let items: EvaluatorSlotItem[] = [];
+
+  if (evaluatorIds.length > 0) {
+    const [slotsRes, eventsRes, teamsRes, evalsRes] = await Promise.all([
+      supabase
+        .from("slots")
+        .select("id, event_id, team_id, evaluator_id, slot_date, start_time, end_time")
+        .in("evaluator_id", evaluatorIds)
+        .order("slot_date", { ascending: true })
+        .order("start_time", { ascending: true }),
+      supabase.from("events").select("id, name"),
+      supabase.from("teams").select("id, team_name, project_title"),
+      supabase
+        .from("evaluations")
+        .select("slot_id, total_score, is_submitted")
+        .in("evaluator_id", evaluatorIds),
+    ]);
+
+    const slots = slotsRes.data ?? [];
+    const teamsData = teamsRes.data ?? [];
+
+    const eventMap = new Map((eventsRes.data ?? []).map((e) => [e.id, e.name]));
+    const teamMap = new Map((teamsData ?? []).map((t) => [t.id, t]));
+    const evalMap = new Map((evalsRes.data ?? []).map((ev) => [ev.slot_id, ev]));
+
+    items = slots.map((s) => {
+      const team = teamMap.get(s.team_id);
+      const evProfile = evaluatorMap.get(s.evaluator_id);
+      const evaluation = evalMap.get(s.id);
+
+      return {
+        slotId: s.id,
+        eventName: eventMap.get(s.event_id) ?? "Hackathon Event",
+        teamName: team?.team_name ?? "Assigned Team",
+        projectTitle: team?.project_title ?? "",
+        slotDate: s.slot_date,
+        startTime: s.start_time,
+        endTime: s.end_time,
+        meetingLink: evProfile?.meeting_link ?? "",
+        totalScore: evaluation ? Number(evaluation.total_score) : null,
+        isSubmitted: evaluation?.is_submitted ?? false,
+        hasEvaluation: Boolean(evaluation),
+      };
+    });
+  }
+
+  return (
+    <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
+      <EvaluatorSlotsList evaluatorName={session.displayName} slots={items} />
+    </div>
+  );
+}
