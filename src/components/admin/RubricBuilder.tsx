@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/StatusBanner";
 import type {
   EvaluationCriterion,
-  HackathonEvent,
+  EventRound,
   RubricBand,
   RubricStatus,
 } from "@/types/database";
@@ -32,13 +32,19 @@ interface DraftCriterionRow {
 }
 
 /**
- * Interactive SaaS Rubric Matrix Builder with sticky Criteria + Weight % columns and horizontally scrollable Rating Bands.
+ * Interactive SaaS Rubric Matrix Builder per round with sticky Criteria + Weight % columns and Publish action.
  */
 export function RubricBuilder({
   eventId,
+  roundNumber = 1,
+  activeSavedMode = "rubric",
+  roundEvalCount = 0,
   onPublishedOrSaved,
 }: {
   eventId: string;
+  roundNumber?: number;
+  activeSavedMode?: "points" | "rubric";
+  roundEvalCount?: number;
   onPublishedOrSaved?: () => void;
 }) {
   const [rubricTitle, setRubricTitle] = useState("");
@@ -54,28 +60,40 @@ export function RubricBuilder({
 
   const loadRubric = useCallback(async () => {
     const supabase = createClient();
-    const [eventRes, criteriaRes] = await Promise.all([
-      supabase.from("events").select("*").eq("id", eventId).single(),
+    const [roundRes, criteriaRes] = await Promise.all([
+      supabase
+        .from("event_rounds")
+        .select("*")
+        .eq("event_id", eventId)
+        .eq("round_number", roundNumber)
+        .maybeSingle(),
       supabase
         .from("evaluation_criteria")
         .select("*")
         .eq("event_id", eventId)
+        .eq("round_number", roundNumber)
         .order("sort_order", { ascending: true }),
     ]);
 
-    if (eventRes.error) {
-      setError(eventRes.error.message);
+    if (roundRes.error) {
+      setError(roundRes.error.message);
       setLoading(false);
       return;
     }
 
-    const ev = eventRes.data as HackathonEvent;
-    setRubricTitle(ev.rubric_title ?? `${ev.name} Rubric`);
-    setRubricStatus(ev.rubric_status ?? "draft");
+    const roundCfg = roundRes.data as EventRound | null;
+    setRubricTitle(roundCfg?.rubric_title || `Round ${roundNumber} Rubric`);
+    setRubricStatus(
+      roundCfg?.scoring_mode === "rubric" && roundCfg?.criteria_status === "published"
+        ? "published"
+        : "draft"
+    );
 
     const loadedBands =
-      Array.isArray(ev.rubric_bands) && ev.rubric_bands.length > 0
-        ? [...ev.rubric_bands].sort((a, b) => a.sort_order - b.sort_order)
+      roundCfg &&
+      Array.isArray(roundCfg.rubric_bands) &&
+      roundCfg.rubric_bands.length > 0
+        ? [...roundCfg.rubric_bands].sort((a, b) => a.sort_order - b.sort_order)
         : DEFAULT_BANDS;
     setBands(loadedBands);
 
@@ -91,7 +109,7 @@ export function RubricBuilder({
     );
     setDeletedDbIds([]);
     setLoading(false);
-  }, [eventId]);
+  }, [eventId, roundNumber]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -176,6 +194,13 @@ export function RubricBuilder({
       return;
     }
 
+    if (nextStatus === "published" && roundEvalCount > 0 && activeSavedMode !== "rubric") {
+      const proceedMode = window.confirm(
+        `Round ${roundNumber} already has ${roundEvalCount} evaluation(s) recorded under Simple Points mode. Publishing Rubric Matrix mid-round can affect existing scores. Publish anyway?`
+      );
+      if (!proceedMode) return;
+    }
+
     if (nextStatus === "published" && Math.abs(totalWeight - 100) > 0.01) {
       const proceed = window.confirm(
         `Your criterion weights currently add up to ${totalWeight.toFixed(
@@ -196,17 +221,44 @@ export function RubricBuilder({
         sort_order: idx + 1,
       }));
 
-      const { error: eventErr } = await supabase
-        .from("events")
-        .update({
-          scoring_mode: "rubric",
-          rubric_title: rubricTitle.trim() || "Hackathon Rubric",
-          rubric_status: nextStatus,
-          rubric_bands: cleanBands,
-        })
-        .eq("id", eventId);
+      // Only switch scoring_mode on Publish (so saving a rubric draft doesn't disrupt a live Points round)
+      const roundUpdatePayload =
+        nextStatus === "published"
+          ? {
+              scoring_mode: "rubric",
+              rubric_title: rubricTitle.trim() || `Round ${roundNumber} Rubric`,
+              criteria_status: "published",
+              rubric_bands: cleanBands,
+            }
+          : {
+              rubric_title: rubricTitle.trim() || `Round ${roundNumber} Rubric`,
+              rubric_bands: cleanBands,
+            };
 
-      if (eventErr) throw new Error(eventErr.message);
+      const { error: roundErr } = await supabase
+        .from("event_rounds")
+        .update(roundUpdatePayload)
+        .eq("event_id", eventId)
+        .eq("round_number", roundNumber);
+
+      if (roundErr) throw new Error(roundErr.message);
+
+      if (roundNumber === 1) {
+        const eventsPayload =
+          nextStatus === "published"
+            ? {
+                scoring_mode: "rubric",
+                rubric_title: rubricTitle.trim() || `Round ${roundNumber} Rubric`,
+                rubric_status: "published",
+                rubric_bands: cleanBands,
+              }
+            : {
+                rubric_title: rubricTitle.trim() || `Round ${roundNumber} Rubric`,
+                rubric_bands: cleanBands,
+              };
+
+        await supabase.from("events").update(eventsPayload).eq("id", eventId);
+      }
 
       if (deletedDbIds.length > 0) {
         const { error: delErr } = await supabase
@@ -226,6 +278,7 @@ export function RubricBuilder({
 
         const payload = {
           event_id: eventId,
+          round_number: roundNumber,
           name: row.name.trim(),
           weight_percent: Math.min(100, Math.max(0, Number(row.weight_percent) || 0)),
           band_descriptions: cleanDescriptions,
@@ -249,8 +302,8 @@ export function RubricBuilder({
       setRubricStatus(nextStatus);
       setSuccess(
         nextStatus === "published"
-          ? "Rubric published! Evaluators will now score teams using this weighted rubric matrix."
-          : "Rubric saved as Draft."
+          ? `Round ${roundNumber} Rubric published! Evaluators in Round ${roundNumber} will score using this weighted rubric matrix.`
+          : `Round ${roundNumber} Rubric saved as Draft.`
       );
       await loadRubric();
       onPublishedOrSaved?.();
@@ -272,10 +325,9 @@ export function RubricBuilder({
 
       {/* Builder Control Header */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-        {/* Metadata Bar */}
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <span className="font-bold uppercase tracking-wider text-slate-400 dark:text-slate-500">
-            RUBRIC BUILDER
+            RUBRIC BUILDER · ROUND {roundNumber}
           </span>
           <span className="font-semibold text-slate-600 dark:text-slate-300">
             {rows.length} {rows.length === 1 ? "criterion" : "criteria"}
@@ -303,7 +355,6 @@ export function RubricBuilder({
           </span>
         </div>
 
-        {/* Rubric Title Input */}
         <div className="mt-3">
           <input
             type="text"
@@ -315,7 +366,6 @@ export function RubricBuilder({
           />
         </div>
 
-        {/* Action Toolbar */}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <button
@@ -344,22 +394,18 @@ export function RubricBuilder({
         {/* Two-Part Interactive Matrix with Sticky Left Columns */}
         <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200 bg-slate-50/40 dark:border-slate-800 dark:bg-slate-950/40">
           <div style={{ minWidth: `${338 + bands.length * 220}px` }}>
-            {/* Header Row */}
             <div
               className="grid border-b border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-900"
               style={{ gridTemplateColumns: matrixGridTemplate }}
             >
-              {/* Sticky Header 1: CRITERIA */}
               <div className="sticky left-0 z-20 flex items-end bg-slate-50 px-3 py-3 text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:bg-slate-900 dark:text-slate-400">
                 CRITERIA
               </div>
 
-              {/* Sticky Header 2: WEIGHT % */}
               <div className="sticky left-[230px] z-20 flex items-end justify-center border-r border-slate-200 bg-slate-50 px-2 py-3 text-[11px] font-bold uppercase tracking-wide text-slate-500 shadow-[4px_0_8px_-4px_rgba(15,23,42,0.08)] dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
                 WEIGHT %
               </div>
 
-              {/* Scrollable Rating Band Headers */}
               {bands.map((band) => (
                 <div
                   key={band.id}
@@ -420,7 +466,6 @@ export function RubricBuilder({
               ))}
             </div>
 
-            {/* Matrix Rows */}
             <div className="divide-y divide-slate-200 dark:divide-slate-800">
               {rows.map((row) => (
                 <div
@@ -428,7 +473,6 @@ export function RubricBuilder({
                   className="grid items-stretch"
                   style={{ gridTemplateColumns: matrixGridTemplate }}
                 >
-                  {/* Sticky Left Cell 1: Criterion Name + Delete */}
                   <div className="sticky left-0 z-10 bg-white p-2.5 dark:bg-slate-900">
                     <div className="relative h-full">
                       <textarea
@@ -457,7 +501,6 @@ export function RubricBuilder({
                     </div>
                   </div>
 
-                  {/* Sticky Left Cell 2: Weight % */}
                   <div className="sticky left-[230px] z-10 flex items-center justify-center border-r border-slate-200 bg-white p-2.5 shadow-[4px_0_8px_-4px_rgba(15,23,42,0.08)] dark:border-slate-800 dark:bg-slate-900">
                     <input
                       type="number"
@@ -482,7 +525,6 @@ export function RubricBuilder({
                     />
                   </div>
 
-                  {/* Scrollable Matrix Cells (Descriptions) */}
                   {bands.map((band) => (
                     <div
                       key={band.id}
@@ -517,13 +559,11 @@ export function RubricBuilder({
           </div>
         </div>
 
-        {/* Matrix Helper Note */}
         <p className="mt-2.5 text-xs text-slate-500 dark:text-slate-400">
           Sticky columns: criteria and weight stay visible while you scroll rating
           descriptors.
         </p>
 
-        {/* Bottom-Left Publish & Draft Actions */}
         <div className="mt-4 flex flex-wrap items-center gap-3">
           <button
             type="button"
@@ -532,7 +572,7 @@ export function RubricBuilder({
             className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
           >
             <Send className="h-4 w-4" />
-            {saving ? "Saving..." : "Publish"}
+            {saving ? "Publishing..." : `Publish Round ${roundNumber} Rubric`}
           </button>
 
           <button

@@ -1,22 +1,42 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { ArrowDown, ArrowUp, Plus, Save, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Plus, Save, Send, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
   ErrorBanner,
   LoadingSpinner,
   SuccessBanner,
 } from "@/components/ui/StatusBanner";
-import type { EvaluationCriterion } from "@/types/database";
+import type { EvaluationCriterion, RubricStatus } from "@/types/database";
 
 /**
- * Allows the Admin to add, rename, adjust max score, reorder, or remove scoring criteria per event.
+ * Simple Points (0-10) Criteria Editor per round, with Draft/Published status and Publish button.
  */
-export function CriteriaEditor({ eventId }: { eventId: string }) {
+export function CriteriaEditor({
+  eventId,
+  roundNumber = 1,
+  initialStatus = "draft",
+  activeSavedMode = "points",
+  roundEvalCount = 0,
+  onPublished,
+}: {
+  eventId: string;
+  roundNumber?: number;
+  initialStatus?: RubricStatus;
+  activeSavedMode?: "points" | "rubric";
+  roundEvalCount?: number;
+  onPublished?: () => void;
+}) {
+  const isPointsPublished =
+    initialStatus === "published" && activeSavedMode === "points";
   const [criteria, setCriteria] = useState<EvaluationCriterion[]>([]);
+  const [criteriaStatus, setCriteriaStatus] = useState<RubricStatus>(
+    isPointsPublished ? "published" : "draft"
+  );
   const [loading, setLoading] = useState(true);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [publishing, setPublishing] = useState(false);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -30,6 +50,7 @@ export function CriteriaEditor({ eventId }: { eventId: string }) {
       .from("evaluation_criteria")
       .select("*")
       .eq("event_id", eventId)
+      .eq("round_number", roundNumber)
       .order("sort_order", { ascending: true });
 
     if (fetchErr) {
@@ -38,7 +59,7 @@ export function CriteriaEditor({ eventId }: { eventId: string }) {
       setCriteria((data ?? []) as EvaluationCriterion[]);
     }
     setLoading(false);
-  }, [eventId]);
+  }, [eventId, roundNumber]);
 
   useEffect(() => {
     let active = true;
@@ -47,6 +68,7 @@ export function CriteriaEditor({ eventId }: { eventId: string }) {
       .from("evaluation_criteria")
       .select("*")
       .eq("event_id", eventId)
+      .eq("round_number", roundNumber)
       .order("sort_order", { ascending: true })
       .then(({ data, error: fetchErr }) => {
         if (!active) return;
@@ -60,7 +82,7 @@ export function CriteriaEditor({ eventId }: { eventId: string }) {
     return () => {
       active = false;
     };
-  }, [eventId]);
+  }, [eventId, roundNumber]);
 
   const handleAddCriterion = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -75,6 +97,7 @@ export function CriteriaEditor({ eventId }: { eventId: string }) {
     const supabase = createClient();
     const { error: insertErr } = await supabase.from("evaluation_criteria").insert({
       event_id: eventId,
+      round_number: roundNumber,
       name: newName.trim(),
       max_score: clampedMax,
       sort_order: maxOrder + 1,
@@ -85,7 +108,7 @@ export function CriteriaEditor({ eventId }: { eventId: string }) {
     } else {
       setNewName("");
       setNewMaxScore(10);
-      setSuccess("Criterion added!");
+      setSuccess("Criterion added! Click Publish Criteria when ready.");
       await loadCriteria();
     }
     setAdding(false);
@@ -115,11 +138,11 @@ export function CriteriaEditor({ eventId }: { eventId: string }) {
 
   const handleDeleteCriterion = async (item: EvaluationCriterion) => {
     if (criteria.length <= 1) {
-      setError("An event must keep at least 1 scoring criterion.");
+      setError("Each round must keep at least 1 scoring criterion.");
       return;
     }
     const ok = window.confirm(
-      `Remove criterion "${item.name}"? Any existing scores recorded for this criterion will also be removed.`
+      `Remove criterion "${item.name}" from Round ${roundNumber}? Any scores recorded for this criterion will also be removed.`
     );
     if (!ok) return;
 
@@ -160,18 +183,92 @@ export function CriteriaEditor({ eventId }: { eventId: string }) {
     );
   };
 
+  const handlePublish = async () => {
+    if (criteria.some((c) => !c.name.trim())) {
+      setError("Every criterion must have a name before publishing.");
+      return;
+    }
+
+    if (roundEvalCount > 0 && activeSavedMode !== "points") {
+      const proceed = window.confirm(
+        `Round ${roundNumber} already has ${roundEvalCount} evaluation(s) recorded under Rubric mode. Publishing Simple Points mid-round can affect existing scores. Publish anyway?`
+      );
+      if (!proceed) return;
+    }
+
+    setPublishing(true);
+    setError(null);
+    setSuccess(null);
+
+    try {
+      const supabase = createClient();
+
+      // Save all edited rows first
+      await Promise.all(
+        criteria.map((c) =>
+          supabase
+            .from("evaluation_criteria")
+            .update({
+              name: c.name.trim(),
+              max_score: Math.min(10, Math.max(1, Number(c.max_score) || 10)),
+            })
+            .eq("id", c.id)
+        )
+      );
+
+      const { error: roundErr } = await supabase
+        .from("event_rounds")
+        .update({
+          scoring_mode: "points",
+          criteria_status: "published",
+        })
+        .eq("event_id", eventId)
+        .eq("round_number", roundNumber);
+
+      if (roundErr) throw new Error(roundErr.message);
+
+      if (roundNumber === 1) {
+        await supabase
+          .from("events")
+          .update({ scoring_mode: "points" })
+          .eq("id", eventId);
+      }
+
+      setCriteriaStatus("published");
+      setSuccess(
+        `Round ${roundNumber} Points Criteria published! Evaluators in Round ${roundNumber} will use this 0–10 scoring sheet.`
+      );
+      onPublished?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not publish criteria.");
+    } finally {
+      setPublishing(false);
+    }
+  };
+
   const totalPossible = criteria.reduce((sum, c) => sum + Number(c.max_score), 0);
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-            Evaluation Criteria
-          </h2>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+              Simple Points Criteria — Round {roundNumber}
+            </h2>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                criteriaStatus === "published"
+                  ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300"
+                  : "bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-300"
+              }`}
+            >
+              {criteriaStatus === "published" ? "Published" : "Draft"}
+            </span>
+          </div>
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            Customize the scoring sheet for this event. Evaluators can enter decimal marks
-            (e.g. <code>7.5</code>) up to each criterion&apos;s max score.
+            Customize the 0–10 decimal scoring sheet for Round {roundNumber}, then click{" "}
+            <strong>Publish</strong>.
           </p>
         </div>
         <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-sm font-semibold text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300">
@@ -311,6 +408,19 @@ export function CriteriaEditor({ eventId }: { eventId: string }) {
           ))}
         </div>
       )}
+
+      {/* Bottom-Left Publish Button */}
+      <div className="flex items-center gap-3 pt-2">
+        <button
+          type="button"
+          disabled={publishing || criteria.length === 0}
+          onClick={handlePublish}
+          className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-blue-700 disabled:opacity-50"
+        >
+          <Send className="h-4 w-4" />
+          {publishing ? "Publishing..." : `Publish Round ${roundNumber} Criteria`}
+        </button>
+      </div>
     </div>
   );
 }

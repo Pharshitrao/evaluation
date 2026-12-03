@@ -6,6 +6,8 @@ export type ScoringMode = "points" | "rubric";
 
 export type RubricStatus = "draft" | "published";
 
+export type RoundStatus = "upcoming" | "active" | "completed";
+
 export interface RubricBand {
   id: string;
   title: string;
@@ -22,6 +24,8 @@ export interface HackathonEvent {
   minutes_per_team: number;
   gap_minutes: number;
   status: EventStatus;
+  total_rounds?: number;
+  current_round?: number;
   scoring_mode?: ScoringMode;
   rubric_title?: string;
   rubric_status?: RubricStatus;
@@ -30,9 +34,23 @@ export interface HackathonEvent {
   created_at: string;
 }
 
+export interface EventRound {
+  id: string;
+  event_id: string;
+  round_number: number;
+  name: string;
+  scoring_mode: ScoringMode;
+  criteria_status: RubricStatus;
+  rubric_title: string;
+  rubric_bands: RubricBand[];
+  status: RoundStatus;
+  created_at: string;
+}
+
 export interface EvaluationCriterion {
   id: string;
   event_id: string;
+  round_number?: number;
   name: string;
   max_score: number;
   weight_percent?: number;
@@ -49,6 +67,7 @@ export interface Team {
   members: string;
   email: string;
   extra_details?: Record<string, string>;
+  max_qualified_round?: number;
   created_at: string;
 }
 
@@ -65,6 +84,7 @@ export interface EvaluatorProfile {
 export interface Slot {
   id: string;
   event_id: string;
+  round_number?: number;
   team_id: string;
   evaluator_id: string;
   slot_date: string;
@@ -78,6 +98,7 @@ export interface Evaluation {
   id: string;
   slot_id: string;
   event_id: string;
+  round_number?: number;
   team_id: string;
   evaluator_id: string;
   feedback: string;

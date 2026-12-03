@@ -25,11 +25,14 @@ export default async function EvaluatorSlotsPage() {
     const [slotsRes, eventsRes, teamsRes, evalsRes] = await Promise.all([
       supabase
         .from("slots")
-        .select("id, event_id, team_id, evaluator_id, slot_date, start_time, end_time")
+        .select(
+          "id, event_id, round_number, team_id, evaluator_id, slot_date, start_time, end_time"
+        )
         .in("evaluator_id", evaluatorIds)
+        .order("round_number", { ascending: false })
         .order("slot_date", { ascending: true })
         .order("start_time", { ascending: true }),
-      supabase.from("events").select("id, name"),
+      supabase.from("events").select("id, name, current_round"),
       supabase.from("teams").select("id, team_name, project_title"),
       supabase
         .from("evaluations")
@@ -40,29 +43,37 @@ export default async function EvaluatorSlotsPage() {
     const slots = slotsRes.data ?? [];
     const teamsData = teamsRes.data ?? [];
 
-    const eventMap = new Map((eventsRes.data ?? []).map((e) => [e.id, e.name]));
-    const teamMap = new Map((teamsData ?? []).map((t) => [t.id, t]));
+    const eventMap = new Map((eventsRes.data ?? []).map((e) => [e.id, e]));
+    const teamMap = new Map(teamsData.map((t) => [t.id, t]));
     const evalMap = new Map((evalsRes.data ?? []).map((ev) => [ev.slot_id, ev]));
 
-    items = slots.map((s) => {
-      const team = teamMap.get(s.team_id);
-      const evProfile = evaluatorMap.get(s.evaluator_id);
-      const evaluation = evalMap.get(s.id);
+    items = slots
+      .filter((s) => {
+        const ev = eventMap.get(s.event_id);
+        const activeRound = ev?.current_round ?? 1;
+        return (s.round_number ?? 1) <= activeRound;
+      })
+      .map((s) => {
+        const team = teamMap.get(s.team_id);
+        const evProfile = evaluatorMap.get(s.evaluator_id);
+        const evaluation = evalMap.get(s.id);
+        const ev = eventMap.get(s.event_id);
 
-      return {
-        slotId: s.id,
-        eventName: eventMap.get(s.event_id) ?? "Hackathon Event",
-        teamName: team?.team_name ?? "Assigned Team",
-        projectTitle: team?.project_title ?? "",
-        slotDate: s.slot_date,
-        startTime: s.start_time,
-        endTime: s.end_time,
-        meetingLink: evProfile?.meeting_link ?? "",
-        totalScore: evaluation ? Number(evaluation.total_score) : null,
-        isSubmitted: evaluation?.is_submitted ?? false,
-        hasEvaluation: Boolean(evaluation),
-      };
-    });
+        return {
+          slotId: s.id,
+          roundNumber: s.round_number ?? 1,
+          eventName: ev?.name ?? "Hackathon Event",
+          teamName: team?.team_name ?? "Assigned Team",
+          projectTitle: team?.project_title ?? "",
+          slotDate: s.slot_date,
+          startTime: s.start_time,
+          endTime: s.end_time,
+          meetingLink: evProfile?.meeting_link ?? "",
+          totalScore: evaluation ? Number(evaluation.total_score) : null,
+          isSubmitted: evaluation?.is_submitted ?? false,
+          hasEvaluation: Boolean(evaluation),
+        };
+      });
   }
 
   return (

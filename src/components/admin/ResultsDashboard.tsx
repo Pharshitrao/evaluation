@@ -1,7 +1,18 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Download, Edit3, RefreshCw, Save, Search, Trophy, X } from "lucide-react";
+import Link from "next/link";
+import {
+  ArrowRight,
+  CheckSquare,
+  Download,
+  Edit3,
+  RefreshCw,
+  Save,
+  Search,
+  Trophy,
+  X,
+} from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { downloadCsvFile } from "@/lib/export/csv";
 import {
@@ -14,7 +25,7 @@ import type {
   EvaluationCriterion,
   EvaluationScore,
   EvaluatorProfile,
-  HackathonEvent,
+  EventRound,
   RubricBand,
   ScoringMode,
   Slot,
@@ -30,6 +41,7 @@ interface LeaderboardRow {
   projectTitle: string;
   members: string;
   email: string;
+  maxQualifiedRound: number;
   evaluatorName: string;
   status: "Submitted" | "Draft" | "Pending";
   totalScore: number;
@@ -39,15 +51,20 @@ interface LeaderboardRow {
 }
 
 /**
- * Admin Results Dashboard: ranked leaderboard, Admin-only mark editor (points + rubric), feedback, and CSV export.
+ * Admin Results Dashboard per round: leaderboard, team qualification to next round, Admin-only mark editor, and CSV export.
  */
 export function ResultsDashboard({
   eventId,
   eventName,
+  initialRound = 1,
+  totalRounds = 1,
 }: {
   eventId: string;
   eventName: string;
+  initialRound?: number;
+  totalRounds?: number;
 }) {
+  const [selectedRound, setSelectedRound] = useState(initialRound);
   const [scoringMode, setScoringMode] = useState<ScoringMode>("points");
   const [rubricBands, setRubricBands] = useState<RubricBand[]>([]);
   const [criteria, setCriteria] = useState<EvaluationCriterion[]>([]);
@@ -60,6 +77,12 @@ export function ResultsDashboard({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  // Team Qualification selection for advancing to Round N+1
+  const [selectedTeamIds, setSelectedTeamIds] = useState<Set<string>>(new Set());
+  const [topNInput, setTopNInput] = useState(10);
+  const [advancing, setAdvancing] = useState(false);
+
+  // Admin Edit Modal
   const [editingRow, setEditingRow] = useState<LeaderboardRow | null>(null);
   const [editScores, setEditScores] = useState<Record<string, number>>({});
   const [editBands, setEditBands] = useState<Record<string, string | null>>({});
@@ -68,27 +91,37 @@ export function ResultsDashboard({
   const [savingEdit, setSavingEdit] = useState(false);
 
   const loadResults = useCallback(
-    async (withSpinner = false) => {
+    async (roundNum: number, withSpinner = false) => {
       if (withSpinner) setLoading(true);
       setError(null);
       const supabase = createClient();
 
-      const [eventRes, criteriaRes, teamsRes, evalsProfRes, slotsRes, evalsRes] =
+      const [roundRes, criteriaRes, teamsRes, evalsProfRes, slotsRes, evalsRes] =
         await Promise.all([
           supabase
-            .from("events")
-            .select("scoring_mode, rubric_bands")
-            .eq("id", eventId)
-            .single(),
+            .from("event_rounds")
+            .select("*")
+            .eq("event_id", eventId)
+            .eq("round_number", roundNum)
+            .maybeSingle(),
           supabase
             .from("evaluation_criteria")
             .select("*")
             .eq("event_id", eventId)
+            .eq("round_number", roundNum)
             .order("sort_order", { ascending: true }),
           supabase.from("teams").select("*").eq("event_id", eventId),
           supabase.from("evaluators").select("*").eq("event_id", eventId),
-          supabase.from("slots").select("*").eq("event_id", eventId),
-          supabase.from("evaluations").select("*").eq("event_id", eventId),
+          supabase
+            .from("slots")
+            .select("*")
+            .eq("event_id", eventId)
+            .eq("round_number", roundNum),
+          supabase
+            .from("evaluations")
+            .select("*")
+            .eq("event_id", eventId)
+            .eq("round_number", roundNum),
         ]);
 
       if (criteriaRes.error || teamsRes.error || evalsRes.error) {
@@ -102,17 +135,18 @@ export function ResultsDashboard({
         return;
       }
 
-      const evData = eventRes.data as Partial<HackathonEvent> | null;
+      const roundCfg = roundRes.data as EventRound | null;
       const loadedMode: ScoringMode =
-        evData?.scoring_mode === "rubric" ? "rubric" : "points";
-      const loadedBands = Array.isArray(evData?.rubric_bands)
-        ? ([...evData.rubric_bands] as RubricBand[]).sort(
-            (a, b) => a.sort_order - b.sort_order
-          )
-        : [];
+        roundCfg?.scoring_mode === "rubric" ? "rubric" : "points";
+      const loadedBands =
+        roundCfg && Array.isArray(roundCfg.rubric_bands)
+          ? [...roundCfg.rubric_bands].sort((a, b) => a.sort_order - b.sort_order)
+          : [];
 
       const loadedCriteria = (criteriaRes.data ?? []) as EvaluationCriterion[];
-      const loadedTeams = (teamsRes.data ?? []) as Team[];
+      const loadedTeams = ((teamsRes.data ?? []) as Team[]).filter(
+        (t) => (t.max_qualified_round ?? 1) >= roundNum
+      );
       const loadedEvaluators = (evalsProfRes.data ?? []) as EvaluatorProfile[];
       const loadedSlots = (slotsRes.data ?? []) as Slot[];
       const loadedEvaluations = (evalsRes.data ?? []) as Evaluation[];
@@ -122,9 +156,10 @@ export function ResultsDashboard({
           ? await supabase
               .from("evaluation_scores")
               .select(
-                "id, evaluation_id, criterion_id, score, selected_band_id, evaluations!inner(event_id)"
+                "id, evaluation_id, criterion_id, score, selected_band_id, evaluations!inner(event_id, round_number)"
               )
               .eq("evaluations.event_id", eventId)
+              .eq("evaluations.round_number", roundNum)
           : { data: [] };
 
       const scoreRows = (scoreData ?? []) as unknown as EvaluationScore[];
@@ -167,6 +202,7 @@ export function ResultsDashboard({
           projectTitle: team.project_title,
           members: team.members,
           email: team.email,
+          maxQualifiedRound: team.max_qualified_round ?? 1,
           evaluatorName: evaluator?.name ?? "Unassigned",
           status,
           totalScore: evaluation ? Number(evaluation.total_score) : 0,
@@ -184,10 +220,18 @@ export function ResultsDashboard({
         (a, b) => b.totalScore - a.totalScore || a.teamName.localeCompare(b.teamName)
       );
 
+      // Pre-select teams already qualified for roundNum + 1
+      const alreadyAdvanced = new Set(
+        combined
+          .filter((r) => r.maxQualifiedRound >= roundNum + 1)
+          .map((r) => r.teamId)
+      );
+
       setScoringMode(loadedMode);
       setRubricBands(loadedBands);
       setCriteria(loadedCriteria);
       setRows(combined);
+      setSelectedTeamIds(alreadyAdvanced);
       setLoading(false);
     },
     [eventId]
@@ -195,10 +239,10 @@ export function ResultsDashboard({
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      loadResults(false);
+      loadResults(selectedRound, false);
     }, 0);
     return () => clearTimeout(timer);
-  }, [loadResults]);
+  }, [loadResults, selectedRound]);
 
   const maxBandScore = useMemo(
     () => Math.max(0, ...rubricBands.map((b) => Number(b.score) || 0)),
@@ -244,6 +288,82 @@ export function ResultsDashboard({
       : 0;
   const topTeam = rows[0];
 
+  const hasNextRound = selectedRound < totalRounds;
+  const nextRound = selectedRound + 1;
+
+  const handleToggleTeam = (teamId: string) => {
+    setSelectedTeamIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(teamId)) next.delete(teamId);
+      else next.add(teamId);
+      return next;
+    });
+  };
+
+  const handleSelectTopN = () => {
+    const count = Math.max(1, Math.min(rows.length, Number(topNInput) || 1));
+    setSelectedTeamIds(new Set(rows.slice(0, count).map((r) => r.teamId)));
+  };
+
+  const handleQualifyForNextRound = async () => {
+    if (!hasNextRound) return;
+    if (selectedTeamIds.size === 0) {
+      setError("Select at least one team to advance to the next round.");
+      return;
+    }
+
+    setAdvancing(true);
+    setError(null);
+    setSuccess(null);
+
+    try {
+      const supabase = createClient();
+      const chosenIds = Array.from(selectedTeamIds);
+
+      // Promote teams that aren't yet qualified up to nextRound (keep higher rounds intact)
+      const promoteIds = chosenIds.filter((id) => {
+        const row = rows.find((r) => r.teamId === id);
+        return !row || row.maxQualifiedRound < nextRound;
+      });
+
+      const chunkSize = 40;
+      for (let i = 0; i < promoteIds.length; i += chunkSize) {
+        const chunk = promoteIds.slice(i, i + chunkSize);
+        const { error: advErr } = await supabase
+          .from("teams")
+          .update({ max_qualified_round: nextRound })
+          .in("id", chunk);
+        if (advErr) throw new Error(advErr.message);
+      }
+
+      // Revert any previously qualified teams in this round that were unchecked
+      const demoteIds = rows
+        .filter(
+          (r) =>
+            !selectedTeamIds.has(r.teamId) && r.maxQualifiedRound >= nextRound
+        )
+        .map((r) => r.teamId);
+
+      for (let i = 0; i < demoteIds.length; i += chunkSize) {
+        const chunk = demoteIds.slice(i, i + chunkSize);
+        const { error: demErr } = await supabase
+          .from("teams")
+          .update({ max_qualified_round: selectedRound })
+          .in("id", chunk);
+        if (demErr) throw new Error(demErr.message);
+      }
+
+      setSuccess(
+        `Saved! ${chosenIds.length} team(s) are now qualified for Round ${nextRound}. Next: review Round ${nextRound} Criteria & Schedule before activating Round ${nextRound}.`
+      );
+      await loadResults(selectedRound, false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not qualify teams.");
+    } finally {
+      setAdvancing(false);
+    }
+  };
+
   const openAdminEdit = (row: LeaderboardRow) => {
     const initial: Record<string, number> = {};
     const initialBands: Record<string, string | null> = {};
@@ -286,6 +406,7 @@ export function ResultsDashboard({
             {
               slot_id: editingRow.slotId,
               event_id: eventId,
+              round_number: selectedRound,
               team_id: editingRow.teamId,
               evaluator_id: editingRow.evaluatorId,
               feedback: editFeedback,
@@ -331,9 +452,9 @@ export function ResultsDashboard({
 
       if (scoreErr) throw new Error(scoreErr.message);
 
-      setSuccess(`Updated marks for "${editingRow.teamName}".`);
+      setSuccess(`Updated Round ${selectedRound} marks for "${editingRow.teamName}".`);
       setEditingRow(null);
-      await loadResults(false);
+      await loadResults(selectedRound, false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save changes.");
     } finally {
@@ -343,6 +464,7 @@ export function ResultsDashboard({
 
   const handleExportCsv = () => {
     const headers = [
+      "Round",
       "Rank",
       "Team Name",
       "Project",
@@ -350,12 +472,14 @@ export function ResultsDashboard({
       "Email",
       "Evaluator",
       "Status",
+      "Qualified Round",
       ...criteria.map((c) => `${c.name} (/${getCriterionMax(c)})`),
       `Total (/${maxPossible.toFixed(1)})`,
       "Feedback",
     ];
 
     const dataRows = rows.map((row, idx) => [
+      `Round ${selectedRound}`,
       idx + 1,
       row.teamName,
       row.projectTitle,
@@ -363,6 +487,7 @@ export function ResultsDashboard({
       row.email,
       row.evaluatorName,
       row.status,
+      `Round ${row.maxQualifiedRound}`,
       ...criteria.map((c) =>
         row.criterionScores[c.id] !== undefined
           ? row.criterionScores[c.id].toFixed(1)
@@ -376,7 +501,11 @@ export function ResultsDashboard({
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "");
-    downloadCsvFile(`${safeName || "hackeval"}-results.csv`, headers, dataRows);
+    downloadCsvFile(
+      `${safeName || "hackeval"}-round-${selectedRound}-results.csv`,
+      headers,
+      dataRows
+    );
   };
 
   if (loading) return <LoadingSpinner label="Loading results & leaderboard..." />;
@@ -388,10 +517,34 @@ export function ResultsDashboard({
 
   return (
     <div className="space-y-6">
+      {/* Round Tabs */}
+      {totalRounds > 1 && (
+        <div className="flex flex-wrap gap-2">
+          {Array.from({ length: totalRounds }, (_, i) => i + 1).map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => {
+                setError(null);
+                setSuccess(null);
+                setSelectedRound(r);
+              }}
+              className={`rounded-xl px-4 py-2 text-xs font-semibold transition sm:text-sm ${
+                selectedRound === r
+                  ? "bg-slate-900 text-white shadow-sm dark:bg-indigo-600"
+                  : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+              }`}
+            >
+              Round {r}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-            Results &amp; Leaderboard
+            Round {selectedRound} Results &amp; Leaderboard
           </h2>
           <p className="text-sm text-slate-600 dark:text-slate-300">
             Live rankings, feedback, and Admin-only mark adjustments for{" "}
@@ -405,7 +558,7 @@ export function ResultsDashboard({
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => loadResults(true)}
+            onClick={() => loadResults(selectedRound, true)}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >
             <RefreshCw className="h-4 w-4" />
@@ -430,7 +583,7 @@ export function ResultsDashboard({
       <div className="grid gap-4 sm:grid-cols-3">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
           <span className="text-xs font-semibold uppercase text-slate-500">
-            Evaluations Submitted
+            Round {selectedRound} Submitted
           </span>
           <p className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">
             {submittedCount} / {rows.length}
@@ -458,6 +611,62 @@ export function ResultsDashboard({
           </p>
         </div>
       </div>
+
+      {/* Round Qualification Bar (only when there is a next round) */}
+      {hasNextRound && rows.length > 0 && (
+        <section className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-indigo-200 bg-indigo-50/60 p-4 dark:border-indigo-900 dark:bg-indigo-950/30">
+          <div>
+            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+              <CheckSquare className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+              Qualify Teams for Round {nextRound} ({selectedTeamIds.size} selected)
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Select the top teams below (or auto-select Top N), then click{" "}
+              <strong>Advance to Round {nextRound}</strong>.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1.5">
+              <input
+                type="number"
+                min={1}
+                max={rows.length}
+                value={topNInput}
+                onChange={(e) => setTopNInput(Number(e.target.value))}
+                aria-label="Top N teams"
+                className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center text-xs font-semibold dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+              <button
+                type="button"
+                onClick={handleSelectTopN}
+                className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+              >
+                Select Top N
+              </button>
+            </div>
+
+            <button
+              type="button"
+              disabled={advancing}
+              onClick={handleQualifyForNextRound}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {advancing
+                ? "Saving..."
+                : `Advance Selected to Round ${nextRound}`}
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+
+            <Link
+              href={`/admin/events/${eventId}/criteria?round=${nextRound}`}
+              className="rounded-xl border border-indigo-300 bg-white px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-700 dark:bg-slate-900 dark:text-indigo-300"
+            >
+              Set Round {nextRound} Criteria →
+            </Link>
+          </div>
+        </section>
+      )}
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-3">
@@ -487,13 +696,14 @@ export function ResultsDashboard({
       {/* Leaderboard Table */}
       {filteredRows.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900">
-          No matching results found.
+          No matching results found for Round {selectedRound}.
         </div>
       ) : (
         <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
               <tr>
+                {hasNextRound && <th className="px-3 py-3 text-center">Qualify</th>}
                 <th className="px-4 py-3">Rank</th>
                 <th className="px-4 py-3">Team &amp; Project</th>
                 <th className="px-4 py-3">Evaluator</th>
@@ -516,6 +726,17 @@ export function ResultsDashboard({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {filteredRows.map((row, idx) => (
                 <tr key={row.teamId} className="align-top">
+                  {hasNextRound && (
+                    <td className="px-3 py-3 text-center">
+                      <input
+                        type="checkbox"
+                        checked={selectedTeamIds.has(row.teamId)}
+                        onChange={() => handleToggleTeam(row.teamId)}
+                        aria-label={`Qualify ${row.teamName}`}
+                        className="h-4 w-4 cursor-pointer rounded accent-indigo-600"
+                      />
+                    </td>
+                  )}
                   <td className="px-4 py-3 font-bold">
                     <span
                       className={`inline-flex h-7 w-7 items-center justify-center rounded-full text-xs ${
@@ -532,8 +753,15 @@ export function ResultsDashboard({
                     </span>
                   </td>
                   <td className="px-4 py-3">
-                    <div className="font-semibold text-slate-900 dark:text-white">
-                      {row.teamName}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-semibold text-slate-900 dark:text-white">
+                        {row.teamName}
+                      </span>
+                      {hasNextRound && row.maxQualifiedRound >= nextRound && (
+                        <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300">
+                          Qualified → R{nextRound}
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-slate-500 dark:text-slate-400">
                       {row.projectTitle}
@@ -596,7 +824,7 @@ export function ResultsDashboard({
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                  Admin Edit Marks — {editingRow.teamName}
+                  Admin Edit Marks — {editingRow.teamName} (Round {selectedRound})
                 </h3>
                 <p className="text-xs text-slate-500">
                   Only the Admin can edit or unlock submitted marks.

@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { EvaluationSheet } from "@/components/evaluator/EvaluationSheet";
 import type {
   EvaluationCriterion,
+  EventRound,
   RubricBand,
   ScoringMode,
   Team,
@@ -35,17 +36,26 @@ export default async function EvaluateSlotPage({
 
   if (!evaluator) notFound();
 
-  const [eventRes, teamRes, criteriaRes, evalRes] = await Promise.all([
+  const roundNumber = slot.round_number ?? 1;
+
+  const [eventRes, roundRes, teamRes, criteriaRes, evalRes] = await Promise.all([
     supabase
       .from("events")
-      .select("id, name, scoring_mode, rubric_title, rubric_bands")
+      .select("id, name, current_round, scoring_mode, rubric_title, rubric_bands")
       .eq("id", slot.event_id)
       .single(),
+    supabase
+      .from("event_rounds")
+      .select("*")
+      .eq("event_id", slot.event_id)
+      .eq("round_number", roundNumber)
+      .maybeSingle(),
     supabase.from("teams").select("*").eq("id", slot.team_id).single(),
     supabase
       .from("evaluation_criteria")
       .select("*")
       .eq("event_id", slot.event_id)
+      .eq("round_number", roundNumber)
       .order("sort_order", { ascending: true }),
     supabase
       .from("evaluations")
@@ -73,12 +83,15 @@ export default async function EvaluateSlotPage({
     }
   }
 
+  const roundCfg = roundRes.data as EventRound | null;
   const scoringMode: ScoringMode =
-    eventRes.data.scoring_mode === "rubric" ? "rubric" : "points";
-  const rubricBands = Array.isArray(eventRes.data.rubric_bands)
-    ? ([...eventRes.data.rubric_bands] as RubricBand[]).sort(
-        (a, b) => a.sort_order - b.sort_order
-      )
+    (roundCfg?.scoring_mode ?? eventRes.data.scoring_mode) === "rubric"
+      ? "rubric"
+      : "points";
+
+  const rawBands = roundCfg?.rubric_bands ?? eventRes.data.rubric_bands;
+  const rubricBands = Array.isArray(rawBands)
+    ? ([...rawBands] as RubricBand[]).sort((a, b) => a.sort_order - b.sort_order)
     : [];
 
   return (
@@ -86,9 +99,10 @@ export default async function EvaluateSlotPage({
       <EvaluationSheet
         slotId={slot.id}
         eventId={slot.event_id}
+        roundNumber={roundNumber}
         eventName={eventRes.data.name}
         scoringMode={scoringMode}
-        rubricTitle={eventRes.data.rubric_title ?? ""}
+        rubricTitle={roundCfg?.rubric_title ?? eventRes.data.rubric_title ?? ""}
         rubricBands={rubricBands}
         evaluatorId={evaluator.id}
         meetingLink={evaluator.meeting_link}

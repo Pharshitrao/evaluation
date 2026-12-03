@@ -1,8 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import * as XLSX from "xlsx";
-import { CalendarClock, Check, Download, FileSpreadsheet, Save, Sparkles } from "lucide-react";
+import {
+  CalendarClock,
+  Check,
+  Download,
+  FileSpreadsheet,
+  Save,
+  Sparkles,
+} from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { downloadCsvFile } from "@/lib/export/csv";
 import {
@@ -18,13 +26,22 @@ import {
 import type { EvaluatorProfile, HackathonEvent, Slot, Team } from "@/types/database";
 
 /**
- * Admin slot scheduler: auto-divide teams evenly, edit preview before confirmation, download slot sheets, and update saved slots.
+ * Admin slot scheduler per round: filters to qualified teams, previews even split, downloads slot sheets, and saves slots.
  */
-export function SlotScheduler({ eventId }: { eventId: string }) {
+export function SlotScheduler({
+  eventId,
+  initialRound = 1,
+  totalRounds = 1,
+}: {
+  eventId: string;
+  initialRound?: number;
+  totalRounds?: number;
+}) {
+  const [selectedRound, setSelectedRound] = useState(initialRound);
   const [event, setEvent] = useState<HackathonEvent | null>(null);
-  const [teams, setTeams] = useState<Team[]>([]);
+  const [allTeams, setAllTeams] = useState<Team[]>([]);
   const [evaluators, setEvaluators] = useState<EvaluatorProfile[]>([]);
-  const [savedSlots, setSavedSlots] = useState<Slot[]>([]);
+  const [allSavedSlots, setAllSavedSlots] = useState<Slot[]>([]);
   const [draftSlots, setDraftSlots] = useState<DraftSlot[]>([]);
 
   const [slotDate, setSlotDate] = useState(new Date().toISOString().slice(0, 10));
@@ -72,61 +89,32 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
       setGapMinutes(ev.gap_minutes);
     }
 
-    setTeams((teamsRes.data ?? []) as Team[]);
+    setAllTeams((teamsRes.data ?? []) as Team[]);
     setEvaluators((evalsRes.data ?? []) as EvaluatorProfile[]);
-    setSavedSlots((slotsRes.data ?? []) as Slot[]);
+    setAllSavedSlots((slotsRes.data ?? []) as Slot[]);
     setLoading(false);
   }, [eventId]);
 
   useEffect(() => {
-    let active = true;
-    const supabase = createClient();
+    const timer = setTimeout(() => {
+      loadData();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [loadData]);
 
-    Promise.all([
-      supabase.from("events").select("*").eq("id", eventId).single(),
-      supabase
-        .from("teams")
-        .select("*")
-        .eq("event_id", eventId)
-        .order("created_at", { ascending: true }),
-      supabase
-        .from("evaluators")
-        .select("*")
-        .eq("event_id", eventId)
-        .order("created_at", { ascending: true }),
-      supabase
-        .from("slots")
-        .select("*")
-        .eq("event_id", eventId)
-        .order("slot_date", { ascending: true })
-        .order("start_time", { ascending: true }),
-    ]).then(([eventRes, teamsRes, evalsRes, slotsRes]) => {
-      if (!active) return;
-      if (eventRes.error) {
-        setError(eventRes.error.message);
-      } else if (eventRes.data) {
-        const ev = eventRes.data as HackathonEvent;
-        setEvent(ev);
-        if (ev.event_date) setSlotDate(ev.event_date);
-        if (ev.start_time) setStartTime(ev.start_time.slice(0, 5));
-        setMinutesPerTeam(ev.minutes_per_team);
-        setGapMinutes(ev.gap_minutes);
-      }
+  const qualifiedTeams = useMemo(
+    () => allTeams.filter((t) => (t.max_qualified_round ?? 1) >= selectedRound),
+    [allTeams, selectedRound]
+  );
 
-      setTeams((teamsRes.data ?? []) as Team[]);
-      setEvaluators((evalsRes.data ?? []) as EvaluatorProfile[]);
-      setSavedSlots((slotsRes.data ?? []) as Slot[]);
-      setLoading(false);
-    });
-
-    return () => {
-      active = false;
-    };
-  }, [eventId]);
+  const savedSlotsForRound = useMemo(
+    () => allSavedSlots.filter((s) => (s.round_number ?? 1) === selectedRound),
+    [allSavedSlots, selectedRound]
+  );
 
   const teamMap = useMemo(
-    () => new Map(teams.map((t) => [t.id, t])),
-    [teams]
+    () => new Map(allTeams.map((t) => [t.id, t])),
+    [allTeams]
   );
 
   const evaluatorMap = useMemo(
@@ -147,6 +135,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
       suffix: string
     ) => {
       const headers = [
+        "Round",
         "Slot #",
         "Team Name",
         "Project",
@@ -164,6 +153,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
         const team = teamMap.get(slot.team_id);
         const evaluator = evaluatorMap.get(slot.evaluator_id);
         return [
+          `Round ${selectedRound}`,
           idx + 1,
           team?.team_name ?? "",
           team?.project_title ?? "",
@@ -184,23 +174,33 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
         .replace(/^-|-$/g, "");
 
       if (format === "csv") {
-        downloadCsvFile(`${baseSlug}-${suffix}.csv`, headers, rows);
+        downloadCsvFile(
+          `${baseSlug}-round-${selectedRound}-${suffix}.csv`,
+          headers,
+          rows
+        );
       } else {
         const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
         const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, sheet, "Schedule");
-        XLSX.writeFile(wb, `${baseSlug}-${suffix}.xlsx`);
+        XLSX.utils.book_append_sheet(wb, sheet, `Round ${selectedRound}`);
+        XLSX.writeFile(wb, `${baseSlug}-round-${selectedRound}-${suffix}.xlsx`);
       }
     },
-    [evaluatorMap, event?.name, teamMap]
+    [evaluatorMap, event?.name, selectedRound, teamMap]
   );
 
   const handleGeneratePreview = () => {
     setError(null);
     setSuccess(null);
 
-    if (teams.length === 0) {
-      setError("Upload participant teams first before scheduling.");
+    if (qualifiedTeams.length === 0) {
+      setError(
+        selectedRound === 1
+          ? "Upload participant teams first before scheduling."
+          : `No teams have been qualified for Round ${selectedRound} yet. Go to Results → Round ${
+              selectedRound - 1
+            } to select qualified teams.`
+      );
       return;
     }
     if (evaluators.length === 0) {
@@ -209,7 +209,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
     }
 
     const generated = generateEvenDraftSlots(
-      teams,
+      qualifiedTeams,
       evaluators,
       slotDate,
       startTime,
@@ -247,9 +247,9 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
   const handleConfirmSchedule = async () => {
     if (draftSlots.length === 0) return;
 
-    if (savedSlots.length > 0) {
+    if (savedSlotsForRound.length > 0) {
       const ok = window.confirm(
-        "Confirming this schedule will replace the currently saved slots for this event. Continue?"
+        `Confirming this schedule will replace the saved Round ${selectedRound} slots. Continue?`
       );
       if (!ok) return;
     }
@@ -273,7 +273,8 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
     const { error: delErr } = await supabase
       .from("slots")
       .delete()
-      .eq("event_id", eventId);
+      .eq("event_id", eventId)
+      .eq("round_number", selectedRound);
 
     if (delErr) {
       setError(delErr.message);
@@ -283,6 +284,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
 
     const payload = draftSlots.map((slot) => ({
       event_id: eventId,
+      round_number: selectedRound,
       team_id: slot.team_id,
       evaluator_id: slot.evaluator_id,
       slot_date: slot.slot_date,
@@ -298,7 +300,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
     } else {
       setDraftSlots([]);
       setSuccess(
-        `Confirmed and saved ${payload.length} judging slots! Use the Download buttons below to share the schedule with teams.`
+        `Confirmed and saved ${payload.length} Round ${selectedRound} judging slots!`
       );
       await loadData();
     }
@@ -346,16 +348,54 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
 
   return (
     <div className="space-y-6">
+      {/* Round Tabs */}
+      {totalRounds > 1 && (
+        <div className="flex flex-wrap gap-2">
+          {Array.from({ length: totalRounds }, (_, i) => i + 1).map((r) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => {
+                setDraftSlots([]);
+                setError(null);
+                setSuccess(null);
+                setSelectedRound(r);
+              }}
+              className={`rounded-xl px-4 py-2 text-xs font-semibold transition sm:text-sm ${
+                selectedRound === r
+                  ? "bg-slate-900 text-white shadow-sm dark:bg-indigo-600"
+                  : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+              }`}
+            >
+              Round {r}
+            </button>
+          ))}
+        </div>
+      )}
+
       <div>
         <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-          Slot Scheduler — {event?.name}
+          Slot Scheduler — {event?.name} (Round {selectedRound})
         </h2>
         <p className="text-sm text-slate-600 dark:text-slate-300">
-          {teams.length} teams · {evaluators.length} evaluators. Generate an even
-          split preview, edit before confirming, and download the slot timetable to
-          notify teams.
+          {qualifiedTeams.length} qualified teams for Round {selectedRound} ·{" "}
+          {evaluators.length} evaluators. Divide teams evenly, adjust before confirming,
+          and download slot schedules for teams.
         </p>
       </div>
+
+      {selectedRound > 1 && qualifiedTeams.length === 0 && (
+        <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+          No teams have been qualified for Round {selectedRound} yet.{" "}
+          <Link
+            href={`/admin/events/${eventId}/results?round=${selectedRound - 1}`}
+            className="font-bold underline"
+          >
+            Go to Round {selectedRound - 1} Results
+          </Link>{" "}
+          to select and advance qualified teams first.
+        </div>
+      )}
 
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
       <SuccessBanner message={success} onDismiss={() => setSuccess(null)} />
@@ -364,7 +404,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-slate-800 dark:bg-slate-900">
         <h3 className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white">
           <CalendarClock className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
-          Schedule Settings
+          Round {selectedRound} Schedule Settings
         </h3>
 
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -427,7 +467,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
           className="mt-5 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700"
         >
           <Sparkles className="h-4 w-4" />
-          Auto-Divide Teams &amp; Preview Slots
+          Auto-Divide Round {selectedRound} Teams &amp; Preview Slots
         </button>
       </section>
 
@@ -437,7 +477,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                Preview Distribution (Edit Before Confirming)
+                Preview Round {selectedRound} Distribution
               </h3>
               <p className="text-xs text-slate-600 dark:text-slate-300">
                 Change any team&apos;s evaluator in the dropdown — times update automatically.
@@ -471,7 +511,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
                 className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700 disabled:opacity-50"
               >
                 <Check className="h-4 w-4" />
-                {saving ? "Saving Slots..." : "Confirm & Save Schedule"}
+                {saving ? "Saving Slots..." : `Confirm Round ${selectedRound} Schedule`}
               </button>
             </div>
           </div>
@@ -534,15 +574,15 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-            Confirmed Schedule ({savedSlots.length} slots)
+            Confirmed Round {selectedRound} Schedule ({savedSlotsForRound.length} slots)
           </h3>
 
-          {savedSlots.length > 0 && (
+          {savedSlotsForRound.length > 0 && (
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={() =>
-                  exportScheduleRows(savedSlots, "csv", "team-slots")
+                  exportScheduleRows(savedSlotsForRound, "csv", "team-slots")
                 }
                 className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
               >
@@ -552,7 +592,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
               <button
                 type="button"
                 onClick={() =>
-                  exportScheduleRows(savedSlots, "xlsx", "team-slots")
+                  exportScheduleRows(savedSlotsForRound, "xlsx", "team-slots")
                 }
                 className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
               >
@@ -563,9 +603,9 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
           )}
         </div>
 
-        {savedSlots.length === 0 ? (
+        {savedSlotsForRound.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900">
-            No slots confirmed yet. Click &quot;Auto-Divide Teams &amp; Preview Slots&quot; above.
+            No Round {selectedRound} slots confirmed yet.
           </div>
         ) : (
           <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
@@ -581,7 +621,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {savedSlots.map((slot) => {
+                {savedSlotsForRound.map((slot) => {
                   const team = teamMap.get(slot.team_id);
                   return (
                     <tr key={slot.id}>
@@ -592,7 +632,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
                         <select
                           value={slot.evaluator_id}
                           onChange={(e) =>
-                            setSavedSlots((prev) =>
+                            setAllSavedSlots((prev) =>
                               prev.map((s) =>
                                 s.id === slot.id
                                   ? { ...s, evaluator_id: e.target.value }
@@ -614,7 +654,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
                           type="date"
                           value={slot.slot_date}
                           onChange={(e) =>
-                            setSavedSlots((prev) =>
+                            setAllSavedSlots((prev) =>
                               prev.map((s) =>
                                 s.id === slot.id
                                   ? { ...s, slot_date: e.target.value }
@@ -630,7 +670,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
                           type="time"
                           value={slot.start_time.slice(0, 5)}
                           onChange={(e) =>
-                            setSavedSlots((prev) =>
+                            setAllSavedSlots((prev) =>
                               prev.map((s) =>
                                 s.id === slot.id
                                   ? { ...s, start_time: e.target.value }
@@ -646,7 +686,7 @@ export function SlotScheduler({ eventId }: { eventId: string }) {
                           type="time"
                           value={slot.end_time.slice(0, 5)}
                           onChange={(e) =>
-                            setSavedSlots((prev) =>
+                            setAllSavedSlots((prev) =>
                               prev.map((s) =>
                                 s.id === slot.id
                                   ? { ...s, end_time: e.target.value }

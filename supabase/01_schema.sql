@@ -21,6 +21,8 @@ create table if not exists public.events (
   minutes_per_team integer not null default 10 check (minutes_per_team between 1 and 180),
   gap_minutes integer not null default 2 check (gap_minutes between 0 and 60),
   status text not null default 'active' check (status in ('active', 'archived')),
+  total_rounds integer not null default 1 check (total_rounds between 1 and 3),
+  current_round integer not null default 1 check (current_round between 1 and 3),
   scoring_mode text not null default 'points' check (scoring_mode in ('points', 'rubric')),
   rubric_title text not null default '',
   rubric_status text not null default 'draft' check (rubric_status in ('draft', 'published')),
@@ -65,10 +67,31 @@ create trigger trg_enforce_max_active_events
 before insert or update on public.events
 for each row execute function public.enforce_max_active_events();
 
--- 3. Custom evaluation criteria per event
+-- 3. Per-round configuration and evaluation criteria
+create table if not exists public.event_rounds (
+  id uuid primary key default gen_random_uuid(),
+  event_id uuid not null references public.events(id) on delete cascade,
+  round_number integer not null check (round_number between 1 and 3),
+  name text not null default 'Round 1',
+  scoring_mode text not null default 'points' check (scoring_mode in ('points', 'rubric')),
+  criteria_status text not null default 'draft' check (criteria_status in ('draft', 'published')),
+  rubric_title text not null default '',
+  rubric_bands jsonb not null default '[
+    {"id":"band-1","title":"Excellent","score":100,"sort_order":1},
+    {"id":"band-2","title":"Good","score":75,"sort_order":2},
+    {"id":"band-3","title":"Average","score":50,"sort_order":3},
+    {"id":"band-4","title":"Below Average","score":25,"sort_order":4},
+    {"id":"band-5","title":"Poor","score":0,"sort_order":5}
+  ]'::jsonb,
+  status text not null default 'upcoming' check (status in ('upcoming', 'active', 'completed')),
+  created_at timestamptz not null default now(),
+  unique (event_id, round_number)
+);
+
 create table if not exists public.evaluation_criteria (
   id uuid primary key default gen_random_uuid(),
   event_id uuid not null references public.events(id) on delete cascade,
+  round_number integer not null default 1 check (round_number between 1 and 3),
   name text not null,
   max_score numeric(4,2) not null default 10 check (max_score > 0 and max_score <= 10),
   weight_percent numeric(5,2) not null default 20 check (weight_percent >= 0 and weight_percent <= 100),
@@ -77,21 +100,29 @@ create table if not exists public.evaluation_criteria (
   created_at timestamptz not null default now()
 );
 
--- Automatically seed the 5 default criteria whenever a new event is created
+-- Automatically seed rounds and 5 default criteria whenever a new event is created
 create or replace function public.seed_default_criteria()
 returns trigger
 language plpgsql
 security definer
 set search_path = public
 as $$
+declare
+  r integer;
 begin
-  insert into public.evaluation_criteria (event_id, name, max_score, sort_order)
-  values
-    (new.id, 'Innovation', 10, 1),
-    (new.id, 'Technical Depth', 10, 2),
-    (new.id, 'Design/UX', 10, 3),
-    (new.id, 'Impact', 10, 4),
-    (new.id, 'Presentation', 10, 5);
+  for r in 1..coalesce(new.total_rounds, 1) loop
+    insert into public.event_rounds (event_id, round_number, name, scoring_mode, criteria_status, status)
+    values (new.id, r, 'Round ' || r, 'points', 'draft', case when r = 1 then 'active' else 'upcoming' end)
+    on conflict (event_id, round_number) do nothing;
+
+    insert into public.evaluation_criteria (event_id, round_number, name, max_score, weight_percent, sort_order)
+    values
+      (new.id, r, 'Innovation', 10, 20, 1),
+      (new.id, r, 'Technical Depth', 10, 20, 2),
+      (new.id, r, 'Design/UX', 10, 20, 3),
+      (new.id, r, 'Impact', 10, 20, 4),
+      (new.id, r, 'Presentation', 10, 20, 5);
+  end loop;
   return new;
 end;
 $$;
@@ -110,6 +141,7 @@ create table if not exists public.teams (
   members text not null default '',
   email text not null default '',
   extra_details jsonb not null default '{}'::jsonb,
+  max_qualified_round integer not null default 1 check (max_qualified_round between 1 and 3),
   created_at timestamptz not null default now()
 );
 
@@ -126,10 +158,11 @@ create table if not exists public.evaluators (
   unique (event_id, email)
 );
 
--- 6. Judging Slots (links a team to an evaluator for an event)
+-- 6. Judging Slots (links a team to an evaluator for an event round)
 create table if not exists public.slots (
   id uuid primary key default gen_random_uuid(),
   event_id uuid not null references public.events(id) on delete cascade,
+  round_number integer not null default 1 check (round_number between 1 and 3),
   team_id uuid not null references public.teams(id) on delete cascade,
   evaluator_id uuid not null references public.evaluators(id) on delete cascade,
   slot_date date not null,
@@ -137,7 +170,7 @@ create table if not exists public.slots (
   end_time time not null,
   sort_order integer not null default 0,
   created_at timestamptz not null default now(),
-  unique (event_id, team_id)
+  unique (event_id, round_number, team_id)
 );
 
 -- 7. Evaluations (one evaluation sheet per slot)
@@ -145,6 +178,7 @@ create table if not exists public.evaluations (
   id uuid primary key default gen_random_uuid(),
   slot_id uuid not null unique references public.slots(id) on delete cascade,
   event_id uuid not null references public.events(id) on delete cascade,
+  round_number integer not null default 1 check (round_number between 1 and 3),
   team_id uuid not null references public.teams(id) on delete cascade,
   evaluator_id uuid not null references public.evaluators(id) on delete cascade,
   feedback text not null default '',

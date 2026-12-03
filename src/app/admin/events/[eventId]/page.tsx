@@ -10,6 +10,7 @@ import {
 import { requireAdmin } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
 import { EventSubNav } from "@/components/admin/EventSubNav";
+import { EventRoundControl } from "@/components/admin/EventRoundControl";
 
 export default async function AdminEventOverviewPage({
   params,
@@ -56,10 +57,10 @@ export default async function AdminEventOverviewPage({
     {
       title: "1. Scoring Criteria",
       count: `${criteriaRes.count ?? 0} criteria`,
-      description: "Customize scoring categories (0–10 decimal points each).",
+      description: "Choose Simple Points (0–10) or Rubric Matrix per round and Publish.",
       href: `/admin/events/${eventId}/criteria`,
       icon: ListChecks,
-      cta: "Edit Criteria",
+      cta: "Edit & Publish Criteria",
     },
     {
       title: "2. Participant Teams",
@@ -98,6 +99,12 @@ export default async function AdminEventOverviewPage({
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
       <EventSubNav eventId={eventId} eventName={event.name} />
+
+      <EventRoundControl
+        eventId={eventId}
+        initialTotalRounds={event.total_rounds ?? 1}
+        initialCurrentRound={event.current_round ?? 1}
+      />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {cards.map((card) => {

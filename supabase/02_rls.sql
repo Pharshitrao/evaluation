@@ -26,6 +26,7 @@ grant execute on function public.is_admin() to authenticated, service_role;
 -- Enable RLS on all tables
 alter table public.admin_users enable row level security;
 alter table public.events enable row level security;
+alter table public.event_rounds enable row level security;
 alter table public.evaluation_criteria enable row level security;
 alter table public.teams enable row level security;
 alter table public.evaluators enable row level security;
@@ -56,6 +57,25 @@ using (
   exists (
     select 1 from public.evaluators e
     where e.event_id = events.id and e.user_id = auth.uid()
+  )
+);
+
+-- 2b. event_rounds: admins manage all; evaluators read rounds for their event
+drop policy if exists "Admins manage event rounds" on public.event_rounds;
+create policy "Admins manage event rounds"
+on public.event_rounds for all
+to authenticated
+using (public.is_admin())
+with check (public.is_admin());
+
+drop policy if exists "Evaluators read assigned event rounds" on public.event_rounds;
+create policy "Evaluators read assigned event rounds"
+on public.event_rounds for select
+to authenticated
+using (
+  exists (
+    select 1 from public.evaluators e
+    where e.event_id = event_rounds.event_id and e.user_id = auth.uid()
   )
 );
 

@@ -29,6 +29,7 @@ import type {
 interface EvaluationSheetProps {
   slotId: string;
   eventId: string;
+  roundNumber: number;
   eventName: string;
   scoringMode: ScoringMode;
   rubricTitle: string;
@@ -55,6 +56,7 @@ interface EvaluationSheetProps {
 export function EvaluationSheet({
   slotId,
   eventId,
+  roundNumber,
   eventName,
   scoringMode,
   rubricTitle,
@@ -182,6 +184,7 @@ export function EvaluationSheet({
               {
                 slot_id: slotId,
                 event_id: eventId,
+                round_number: roundNumber,
                 team_id: team.id,
                 evaluator_id: evaluatorId,
                 feedback: nextFeedback,
@@ -250,7 +253,7 @@ export function EvaluationSheet({
         return false;
       }
     },
-    [criteria, evaluatorId, eventId, getCriterionMax, slotId, team.id]
+    [criteria, evaluatorId, eventId, getCriterionMax, roundNumber, slotId, team.id]
   );
 
   const scheduleAutosave = useCallback(
@@ -360,9 +363,14 @@ export function EvaluationSheet({
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <span className="text-xs font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
-              {eventName}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
+                {eventName}
+              </span>
+              <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-bold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                Round {roundNumber}
+              </span>
+            </div>
             <h1 className="mt-1 text-2xl font-bold text-slate-900 dark:text-white">
               {team.team_name}
             </h1>

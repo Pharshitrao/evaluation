@@ -39,6 +39,7 @@ export function EventManager({ adminUserId }: { adminUserId: string }) {
   const [startTime, setStartTime] = useState("10:00");
   const [minutesPerTeam, setMinutesPerTeam] = useState(10);
   const [gapMinutes, setGapMinutes] = useState(2);
+  const [totalRounds, setTotalRounds] = useState(1);
 
   const loadEvents = useCallback(async (withSpinner = false) => {
     if (withSpinner) setLoading(true);
@@ -101,6 +102,8 @@ export function EventManager({ adminUserId }: { adminUserId: string }) {
       start_time: startTime || null,
       minutes_per_team: Number(minutesPerTeam) || 10,
       gap_minutes: Number(gapMinutes) || 0,
+      total_rounds: Math.min(3, Math.max(1, Number(totalRounds) || 1)),
+      current_round: 1,
       status: "active",
       created_by: adminUserId,
     });
@@ -110,7 +113,10 @@ export function EventManager({ adminUserId }: { adminUserId: string }) {
     } else {
       setName("");
       setDescription("");
-      setSuccess("Event created with 5 default scoring criteria! Open it below to customize.");
+      setTotalRounds(1);
+      setSuccess(
+        "Event created! Open it below to configure criteria, participants, evaluators, and rounds."
+      );
       await loadEvents();
     }
     setSaving(false);
@@ -274,6 +280,22 @@ export function EventManager({ adminUserId }: { adminUserId: string }) {
           </div>
 
           <div className="sm:col-span-2">
+            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+              Number of Rounds (1–3)
+            </label>
+            <select
+              disabled={!canCreateMore || saving}
+              value={totalRounds}
+              onChange={(e) => setTotalRounds(Number(e.target.value))}
+              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium outline-none focus:border-indigo-500 disabled:opacity-50 sm:max-w-xs dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            >
+              <option value={1}>1 Round (Single Judging Round)</option>
+              <option value={2}>2 Rounds (Qualifier + Finals)</option>
+              <option value={3}>3 Rounds (Round 1 → Semifinals → Finals)</option>
+            </select>
+          </div>
+
+          <div className="sm:col-span-2">
             <button
               type="submit"
               disabled={!canCreateMore || saving}
@@ -328,7 +350,10 @@ export function EventManager({ adminUserId }: { adminUserId: string }) {
                       <Clock className="h-3.5 w-3.5" />
                       <span>
                         {ev.start_time ? ev.start_time.slice(0, 5) : "--:--"} ·{" "}
-                        {ev.minutes_per_team}m + {ev.gap_minutes}m gap
+                        {ev.minutes_per_team}m + {ev.gap_minutes}m gap ·{" "}
+                        <strong>{ev.total_rounds ?? 1}</strong>{" "}
+                        {(ev.total_rounds ?? 1) === 1 ? "Round" : "Rounds"} (Active: R
+                        {ev.current_round ?? 1})
                       </span>
                     </div>
                   </div>
