@@ -26,6 +26,7 @@ export interface HackathonEvent {
   status: EventStatus;
   total_rounds?: number;
   current_round?: number;
+  conflict_field_key?: string;
   scoring_mode?: ScoringMode;
   rubric_title?: string;
   rubric_status?: RubricStatus;
@@ -77,6 +78,7 @@ export interface EvaluatorProfile {
   user_id: string;
   name: string;
   email: string;
+  organization?: string;
   meeting_link: string;
   created_at: string;
 }

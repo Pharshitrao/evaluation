@@ -1,3 +1,4 @@
+import { hasTeamEvaluatorConflict } from "@/lib/scheduling/conflictCheck";
 import type { EvaluatorProfile, Team } from "@/types/database";
 
 export interface DraftSlot {
@@ -9,6 +10,9 @@ export interface DraftSlot {
   start_time: string;
   end_time: string;
   sort_order: number;
+  team_org: string;
+  evaluator_org: string;
+  has_conflict: boolean;
 }
 
 function parseTimeToMinutes(hhmm: string): number {
@@ -34,12 +38,14 @@ export function recalculateDraftSlotTimes(
   slotDate: string,
   startTime: string,
   minutesPerTeam: number,
-  gapMinutes: number
+  gapMinutes: number,
+  conflictFieldKey?: string
 ): DraftSlot[] {
   const baseStart = parseTimeToMinutes(startTime);
   const duration = Math.max(1, minutesPerTeam);
   const gap = Math.max(0, gapMinutes);
 
+  const evaluatorMap = new Map(evaluators.map((ev) => [ev.id, ev]));
   const perEvaluatorOrder = new Map<string, number>();
   for (const ev of evaluators) {
     perEvaluatorOrder.set(ev.id, 0);
@@ -52,6 +58,12 @@ export function recalculateDraftSlotTimes(
     const slotStartMin = baseStart + idx * (duration + gap);
     const slotEndMin = slotStartMin + duration;
 
+    const { conflict, teamOrg, evaluatorOrg } = hasTeamEvaluatorConflict(
+      team,
+      evaluatorMap.get(evaluator_id),
+      conflictFieldKey
+    );
+
     return {
       team_id: team.id,
       team_name: team.team_name,
@@ -61,12 +73,15 @@ export function recalculateDraftSlotTimes(
       start_time: formatMinutesToTime(slotStartMin),
       end_time: formatMinutesToTime(slotEndMin),
       sort_order: idx + 1,
+      team_org: teamOrg,
+      evaluator_org: evaluatorOrg,
+      has_conflict: conflict,
     };
   });
 }
 
 /**
- * Evenly distributes teams across evaluators and generates back-to-back time slots.
+ * Evenly distributes teams across evaluators, skipping same-org/college evaluators when avoidConflicts is true.
  */
 export function generateEvenDraftSlots(
   teams: Team[],
@@ -74,21 +89,87 @@ export function generateEvenDraftSlots(
   slotDate: string,
   startTime: string,
   minutesPerTeam: number,
-  gapMinutes: number
+  gapMinutes: number,
+  options?: {
+    avoidConflicts?: boolean;
+    conflictFieldKey?: string;
+  }
 ): DraftSlot[] {
   if (teams.length === 0 || evaluators.length === 0) return [];
 
-  const assignments = teams.map((team, idx) => ({
+  const avoidConflicts = options?.avoidConflicts ?? true;
+  const conflictFieldKey = options?.conflictFieldKey;
+
+  if (!avoidConflicts) {
+    const assignments = teams.map((team, idx) => ({
+      team,
+      evaluator_id: evaluators[idx % evaluators.length].id,
+    }));
+
+    return recalculateDraftSlotTimes(
+      assignments,
+      evaluators,
+      slotDate,
+      startTime,
+      minutesPerTeam,
+      gapMinutes,
+      conflictFieldKey
+    );
+  }
+
+  // Assign teams with fewest eligible non-conflicting evaluators first so constrained teams don't collide at the end
+  const counts = new Map<string, number>();
+  for (const ev of evaluators) counts.set(ev.id, 0);
+
+  const teamEligibleMeta = teams.map((team, originalIndex) => {
+    const nonConflicting = evaluators.filter(
+      (ev) => !hasTeamEvaluatorConflict(team, ev, conflictFieldKey).conflict
+    );
+    return { team, originalIndex, nonConflicting };
+  });
+
+  teamEligibleMeta.sort(
+    (a, b) =>
+      a.nonConflicting.length - b.nonConflicting.length ||
+      a.originalIndex - b.originalIndex
+  );
+
+  const chosenByTeamId = new Map<string, string>();
+  let tieBreakCursor = 0;
+
+  for (const item of teamEligibleMeta) {
+    const pool =
+      item.nonConflicting.length > 0 ? item.nonConflicting : evaluators;
+
+    let bestEvaluator = pool[tieBreakCursor % pool.length];
+    let bestCount = counts.get(bestEvaluator.id) ?? 0;
+
+    for (let offset = 1; offset < pool.length; offset += 1) {
+      const candidate = pool[(tieBreakCursor + offset) % pool.length];
+      const cCount = counts.get(candidate.id) ?? 0;
+      if (cCount < bestCount) {
+        bestEvaluator = candidate;
+        bestCount = cCount;
+      }
+    }
+
+    tieBreakCursor = (tieBreakCursor + 1) % evaluators.length;
+    chosenByTeamId.set(item.team.id, bestEvaluator.id);
+    counts.set(bestEvaluator.id, bestCount + 1);
+  }
+
+  const orderedAssignments = teams.map((team) => ({
     team,
-    evaluator_id: evaluators[idx % evaluators.length].id,
+    evaluator_id: chosenByTeamId.get(team.id) ?? evaluators[0].id,
   }));
 
   return recalculateDraftSlotTimes(
-    assignments,
+    orderedAssignments,
     evaluators,
     slotDate,
     startTime,
     minutesPerTeam,
-    gapMinutes
+    gapMinutes,
+    conflictFieldKey
   );
 }

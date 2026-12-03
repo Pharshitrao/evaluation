@@ -1,20 +1,40 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { ExternalLink, Link2, Plus, Save, Trash2, UserPlus } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  Building2,
+  ExternalLink,
+  Link2,
+  Plus,
+  Save,
+  Trash2,
+  UserPlus,
+} from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import {
+  detectSuggestedCompareField,
+  getTeamCompareValue,
+} from "@/lib/scheduling/conflictCheck";
 import {
   ErrorBanner,
   LoadingSpinner,
   SuccessBanner,
 } from "@/components/ui/StatusBanner";
-import type { EvaluatorProfile } from "@/types/database";
+import type { EvaluatorProfile, Team } from "@/types/database";
 
 /**
- * Admin component to add, update meeting links, and remove evaluators for a single event.
+ * Admin component to add, update organization & meeting links, and remove evaluators for an event.
  */
-export function EvaluatorManager({ eventId }: { eventId: string }) {
+export function EvaluatorManager({
+  eventId,
+  conflictFieldKey = "",
+}: {
+  eventId: string;
+  conflictFieldKey?: string;
+}) {
   const [evaluators, setEvaluators] = useState<EvaluatorProfile[]>([]);
+  const [teams, setTeams] = useState<Team[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -24,45 +44,76 @@ export function EvaluatorManager({ eventId }: { eventId: string }) {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [organization, setOrganization] = useState("");
   const [meetingLink, setMeetingLink] = useState("");
 
   const loadEvaluators = useCallback(async () => {
     const supabase = createClient();
-    const { data, error: fetchErr } = await supabase
-      .from("evaluators")
-      .select("*")
-      .eq("event_id", eventId)
-      .order("created_at", { ascending: true });
+    const [evalRes, teamRes] = await Promise.all([
+      supabase
+        .from("evaluators")
+        .select("*")
+        .eq("event_id", eventId)
+        .order("created_at", { ascending: true }),
+      supabase
+        .from("teams")
+        .select("id, event_id, team_name, project_title, members, email, extra_details, created_at")
+        .eq("event_id", eventId),
+    ]);
 
-    if (fetchErr) {
-      setError(fetchErr.message);
+    if (evalRes.error) {
+      setError(evalRes.error.message);
     } else {
-      setEvaluators((data ?? []) as EvaluatorProfile[]);
+      setEvaluators((evalRes.data ?? []) as EvaluatorProfile[]);
     }
+    setTeams((teamRes.data ?? []) as Team[]);
     setLoading(false);
   }, [eventId]);
 
   useEffect(() => {
     let active = true;
     const supabase = createClient();
-    supabase
-      .from("evaluators")
-      .select("*")
-      .eq("event_id", eventId)
-      .order("created_at", { ascending: true })
-      .then(({ data, error: fetchErr }) => {
-        if (!active) return;
-        if (fetchErr) {
-          setError(fetchErr.message);
-        } else {
-          setEvaluators((data ?? []) as EvaluatorProfile[]);
-        }
-        setLoading(false);
-      });
+    Promise.all([
+      supabase
+        .from("evaluators")
+        .select("*")
+        .eq("event_id", eventId)
+        .order("created_at", { ascending: true }),
+      supabase
+        .from("teams")
+        .select("id, event_id, team_name, project_title, members, email, extra_details, created_at")
+        .eq("event_id", eventId),
+    ]).then(([evalRes, teamRes]) => {
+      if (!active) return;
+      if (evalRes.error) {
+        setError(evalRes.error.message);
+      } else {
+        setEvaluators((evalRes.data ?? []) as EvaluatorProfile[]);
+      }
+      setTeams((teamRes.data ?? []) as Team[]);
+      setLoading(false);
+    });
     return () => {
       active = false;
     };
   }, [eventId]);
+
+  const resolvedCompareField = useMemo(
+    () =>
+      conflictFieldKey ||
+      detectSuggestedCompareField(teams) ||
+      "College / Organization",
+    [conflictFieldKey, teams]
+  );
+
+  const orgSuggestions = useMemo(() => {
+    const set = new Set<string>();
+    for (const t of teams) {
+      const val = getTeamCompareValue(t, conflictFieldKey || detectSuggestedCompareField(teams));
+      if (val) set.add(val);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [conflictFieldKey, teams]);
 
   const handleCreateEvaluator = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -79,6 +130,7 @@ export function EvaluatorManager({ eventId }: { eventId: string }) {
           name,
           email,
           password,
+          organization,
           meetingLink,
         }),
       });
@@ -90,6 +142,7 @@ export function EvaluatorManager({ eventId }: { eventId: string }) {
         setName("");
         setEmail("");
         setPassword("");
+        setOrganization("");
         setMeetingLink("");
         setSuccess(
           `Evaluator "${data.evaluator.name}" created! Share their email and password so they can sign in at Evaluator Login.`
@@ -115,6 +168,7 @@ export function EvaluatorManager({ eventId }: { eventId: string }) {
         body: JSON.stringify({
           id: ev.id,
           name: ev.name,
+          organization: ev.organization ?? "",
           meetingLink: ev.meeting_link,
         }),
       });
@@ -170,15 +224,30 @@ export function EvaluatorManager({ eventId }: { eventId: string }) {
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
       <SuccessBanner message={success} onDismiss={() => setSuccess(null)} />
 
+      {/* Shared datalist populated from Participant Teams' configured Compare Field */}
+      <datalist id="team-org-suggestions">
+        {orgSuggestions.map((val) => (
+          <option key={val} value={val} />
+        ))}
+      </datalist>
+
       {/* Add Evaluator Form */}
       <form
         onSubmit={handleCreateEvaluator}
         className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-slate-800 dark:bg-slate-900"
       >
-        <h3 className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white">
-          <UserPlus className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
-          Add Evaluator
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-2 text-base font-bold text-slate-900 dark:text-white">
+            <UserPlus className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
+            Add Evaluator
+          </h3>
+          <Link
+            href={`/admin/events/${eventId}/participants`}
+            className="text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+          >
+            Compare field: {resolvedCompareField} (Change in Participant Teams →)
+          </Link>
+        </div>
 
         <div className="mt-4 grid gap-4 sm:grid-cols-2">
           <div>
@@ -225,6 +294,29 @@ export function EvaluatorManager({ eventId }: { eventId: string }) {
           </div>
 
           <div>
+            <label className="block text-xs font-semibold uppercase tracking-wide text-indigo-600 dark:text-indigo-400">
+              Organizer / {resolvedCompareField}
+            </label>
+            <input
+              type="text"
+              list="team-org-suggestions"
+              value={organization}
+              onChange={(e) => setOrganization(e.target.value)}
+              placeholder={
+                orgSuggestions[0]
+                  ? `e.g. ${orgSuggestions[0]}`
+                  : "e.g. Vidyavardhaka College of Engineering"
+              }
+              className="mt-1.5 w-full rounded-xl border border-indigo-200 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-indigo-900 dark:bg-slate-950 dark:text-white"
+            />
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              Matched against teams&apos; <strong>{resolvedCompareField}</strong> when
+              distributing slots. Multiple aliases separated by comma (e.g.{" "}
+              <code>VVCE, Vidyavardhaka College of Engineering</code>).
+            </p>
+          </div>
+
+          <div className="sm:col-span-2">
             <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
               Online Meeting Link
             </label>
@@ -260,7 +352,7 @@ export function EvaluatorManager({ eventId }: { eventId: string }) {
           {evaluators.map((ev) => (
             <div
               key={ev.id}
-              className="grid items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm md:grid-cols-[1fr_1fr_1.4fr_auto] dark:border-slate-800 dark:bg-slate-900"
+              className="grid items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:grid-cols-[1fr_1fr_1.1fr_1.3fr_auto] dark:border-slate-800 dark:bg-slate-900"
             >
               <input
                 type="text"
@@ -272,11 +364,33 @@ export function EvaluatorManager({ eventId }: { eventId: string }) {
                     )
                   )
                 }
+                aria-label="Evaluator name"
                 className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
               />
 
               <div className="truncate text-sm text-slate-600 dark:text-slate-300">
                 {ev.email}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <Building2 className="h-4 w-4 shrink-0 text-indigo-500" />
+                <input
+                  type="text"
+                  list="team-org-suggestions"
+                  value={ev.organization ?? ""}
+                  onChange={(e) =>
+                    setEvaluators((prev) =>
+                      prev.map((item) =>
+                        item.id === ev.id
+                          ? { ...item, organization: e.target.value }
+                          : item
+                      )
+                    )
+                  }
+                  placeholder={`Organizer / ${resolvedCompareField}`}
+                  aria-label={`Organization for ${ev.name}`}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
               </div>
 
               <div className="flex items-center gap-2">
@@ -294,6 +408,7 @@ export function EvaluatorManager({ eventId }: { eventId: string }) {
                     )
                   }
                   placeholder="https://meet.google.com/..."
+                  aria-label={`Meeting link for ${ev.name}`}
                   className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                 />
                 {ev.meeting_link && (

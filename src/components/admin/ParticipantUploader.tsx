@@ -2,8 +2,24 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import * as XLSX from "xlsx";
-import { ExternalLink, FileSpreadsheet, Plus, Trash2, Upload } from "lucide-react";
+import {
+  Check,
+  Edit3,
+  ExternalLink,
+  FileSpreadsheet,
+  Plus,
+  Save,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
+import {
+  detectSuggestedCompareField,
+  getAvailableTeamCompareFields,
+  getTeamCompareValue,
+} from "@/lib/scheduling/conflictCheck";
 import {
   ErrorBanner,
   LoadingSpinner,
@@ -100,9 +116,15 @@ function renderCellValue(val: string) {
 }
 
 /**
- * Participant CSV / Excel uploader displaying all spreadsheet columns to Admin and saving extra details for Evaluators.
+ * Participant CSV / Excel uploader with configurable compare field (for evaluator conflict checks) and team editor.
  */
-export function ParticipantUploader({ eventId }: { eventId: string }) {
+export function ParticipantUploader({
+  eventId,
+  initialConflictField = "",
+}: {
+  eventId: string;
+  initialConflictField?: string;
+}) {
   const [teams, setTeams] = useState<Team[]>([]);
   const [previewRows, setPreviewRows] = useState<ParsedTeamRow[]>([]);
   const [fileName, setFileName] = useState<string | null>(null);
@@ -111,10 +133,25 @@ export function ParticipantUploader({ eventId }: { eventId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
+  const [savedConflictField, setSavedConflictField] = useState(initialConflictField);
+  const [draftConflictField, setDraftConflictField] = useState(initialConflictField);
+  const [editingCompareField, setEditingCompareField] = useState(!initialConflictField);
+  const [savingCompareField, setSavingCompareField] = useState(false);
+
   const [manualTeam, setManualTeam] = useState("");
   const [manualProject, setManualProject] = useState("");
   const [manualMembers, setManualMembers] = useState("");
   const [manualEmail, setManualEmail] = useState("");
+  const [manualCompareVal, setManualCompareVal] = useState("");
+
+  // Edit single team modal
+  const [editingTeam, setEditingTeam] = useState<Team | null>(null);
+  const [editTeamName, setEditTeamName] = useState("");
+  const [editProjectTitle, setEditProjectTitle] = useState("");
+  const [editMembers, setEditMembers] = useState("");
+  const [editEmail, setEditEmail] = useState("");
+  const [editCompareVal, setEditCompareVal] = useState("");
+  const [savingTeamEdit, setSavingTeamEdit] = useState(false);
 
   const loadTeams = useCallback(async () => {
     const supabase = createClient();
@@ -127,7 +164,11 @@ export function ParticipantUploader({ eventId }: { eventId: string }) {
     if (fetchErr) {
       setError(fetchErr.message);
     } else {
-      setTeams((data ?? []) as Team[]);
+      const loaded = (data ?? []) as Team[];
+      setTeams(loaded);
+      setDraftConflictField((prev) =>
+        prev || detectSuggestedCompareField(loaded) || "College / Organization"
+      );
     }
     setLoading(false);
   }, [eventId]);
@@ -145,14 +186,29 @@ export function ParticipantUploader({ eventId }: { eventId: string }) {
         if (fetchErr) {
           setError(fetchErr.message);
         } else {
-          setTeams((data ?? []) as Team[]);
+          const loaded = (data ?? []) as Team[];
+          setTeams(loaded);
+          if (!initialConflictField) {
+            const suggested = detectSuggestedCompareField(loaded);
+            if (suggested) {
+              setDraftConflictField(suggested);
+            }
+          }
         }
         setLoading(false);
       });
     return () => {
       active = false;
     };
-  }, [eventId]);
+  }, [eventId, initialConflictField]);
+
+  const availableCompareFields = useMemo(
+    () => getAvailableTeamCompareFields(teams),
+    [teams]
+  );
+
+  const activeCompareField =
+    savedConflictField || detectSuggestedCompareField(teams) || "College / Organization";
 
   const previewExtraColumns = useMemo(() => {
     const cols = new Set<string>();
@@ -259,11 +315,53 @@ export function ParticipantUploader({ eventId }: { eventId: string }) {
     setImporting(false);
   };
 
+  const isCoreFieldName = (fieldName: string) =>
+    ["team_name", "team name", "project_title", "project", "members", "email"].includes(
+      fieldName.trim().toLowerCase()
+    );
+
+  const handleSaveCompareField = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const cleaned = draftConflictField.trim();
+    if (!cleaned) {
+      setError("Enter or select a field name to compare with evaluators.");
+      return;
+    }
+
+    setSavingCompareField(true);
+    setError(null);
+    setSuccess(null);
+
+    const supabase = createClient();
+    const { error: updErr } = await supabase
+      .from("events")
+      .update({ conflict_field_key: cleaned })
+      .eq("id", eventId);
+
+    if (updErr) {
+      setError(
+        `${updErr.message} (Make sure supabase/06_conflict_check.sql has been run in Supabase SQL Editor.)`
+      );
+    } else {
+      setSavedConflictField(cleaned);
+      setEditingCompareField(false);
+      setSuccess(
+        `Saved "${cleaned}" as the comparison field! Evaluators page and Schedule will use "${cleaned}" to prevent same-college/organization assignments.`
+      );
+    }
+    setSavingCompareField(false);
+  };
+
   const handleAddSingleTeam = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualTeam.trim()) return;
     setError(null);
     setSuccess(null);
+
+    const extra: Record<string, string> = {};
+    if (manualCompareVal.trim() && !isCoreFieldName(activeCompareField)) {
+      extra[activeCompareField] = manualCompareVal.trim();
+    }
 
     const supabase = createClient();
     const { error: insertErr } = await supabase.from("teams").insert({
@@ -272,7 +370,7 @@ export function ParticipantUploader({ eventId }: { eventId: string }) {
       project_title: manualProject.trim() || "Untitled Project",
       members: manualMembers.trim(),
       email: manualEmail.trim(),
-      extra_details: {},
+      extra_details: extra,
     });
 
     if (insertErr) {
@@ -282,9 +380,66 @@ export function ParticipantUploader({ eventId }: { eventId: string }) {
       setManualProject("");
       setManualMembers("");
       setManualEmail("");
+      setManualCompareVal("");
       setSuccess("Team added.");
       await loadTeams();
     }
+  };
+
+  const openEditTeam = (team: Team) => {
+    setEditingTeam(team);
+    setEditTeamName(team.team_name);
+    setEditProjectTitle(team.project_title);
+    setEditMembers(team.members);
+    setEditEmail(team.email);
+    setEditCompareVal(getTeamCompareValue(team, activeCompareField));
+    setError(null);
+  };
+
+  const handleSaveTeamEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTeam || !editTeamName.trim()) return;
+
+    setSavingTeamEdit(true);
+    setError(null);
+    setSuccess(null);
+
+    const updatedExtras: Record<string, string> = {
+      ...(editingTeam.extra_details ?? {}),
+    };
+
+    if (!isCoreFieldName(activeCompareField)) {
+      const existingKey = Object.keys(updatedExtras).find(
+        (k) => k.trim().toLowerCase() === activeCompareField.trim().toLowerCase()
+      );
+      const targetKey = existingKey ?? activeCompareField;
+      if (editCompareVal.trim()) {
+        updatedExtras[targetKey] = editCompareVal.trim();
+      } else {
+        delete updatedExtras[targetKey];
+      }
+    }
+
+    const supabase = createClient();
+    const { error: updErr } = await supabase
+      .from("teams")
+      .update({
+        team_name: editTeamName.trim(),
+        project_title: editProjectTitle.trim() || "Untitled Project",
+        members: editMembers.trim(),
+        email: editEmail.trim(),
+        extra_details: updatedExtras,
+      })
+      .eq("id", editingTeam.id);
+
+    if (updErr) {
+      setError(updErr.message);
+    } else {
+      setSuccess(`Updated "${editTeamName.trim()}".`);
+      setEditingTeam(null);
+      await loadTeams();
+    }
+    setSavingTeamEdit(false);
   };
 
   const handleDeleteTeam = async (team: Team) => {
@@ -301,7 +456,7 @@ export function ParticipantUploader({ eventId }: { eventId: string }) {
 
   const handleDownloadTemplate = () => {
     const csv =
-      "team name,project,members,email,track,problem statement\nAlpha Coders,AI Study Buddy,Asha; Rohan,alpha@example.com,EdTech,Personalized revision helper\nGreenGrid,Solar Microgrid Tracker,Meera; Kabir,green@example.com,CleanTech,Live solar balancing\n";
+      "team name,project,members,email,college name,track,problem statement\nAlpha Coders,AI Study Buddy,Asha; Rohan,alpha@example.com,RV College of Engineering,EdTech,Personalized revision helper\nGreenGrid,Solar Microgrid Tracker,Meera; Kabir,green@example.com,PES College of Engineering,CleanTech,Live solar balancing\n";
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -337,6 +492,107 @@ export function ParticipantUploader({ eventId }: { eventId: string }) {
 
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
       <SuccessBanner message={success} onDismiss={() => setSuccess(null)} />
+
+      {/* Compare Field Setting for Evaluator Conflict Check */}
+      <section className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-5 shadow-sm dark:border-indigo-900/60 dark:bg-indigo-950/20">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-white">
+              <ShieldCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+              Compare Field with Evaluators (Conflict-of-Interest Check)
+            </h3>
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+              Choose which Participant Teams column (such as{" "}
+              <strong>COLLEGE NAME</strong> or <strong>Organization</strong>) should be
+              compared against Evaluators when assigning judging slots. The Evaluators
+              page will automatically prompt for this same field.
+            </p>
+          </div>
+
+          {!editingCompareField && (
+            <button
+              type="button"
+              onClick={() => {
+                setDraftConflictField(activeCompareField);
+                setEditingCompareField(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-300 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-700 dark:bg-slate-900 dark:text-indigo-300"
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+              Edit Compare Field
+            </button>
+          )}
+        </div>
+
+        {editingCompareField ? (
+          <form
+            onSubmit={handleSaveCompareField}
+            className="mt-3 flex flex-wrap items-center gap-2.5"
+          >
+            {availableCompareFields.length > 0 && (
+              <select
+                value={
+                  availableCompareFields.includes(draftConflictField)
+                    ? draftConflictField
+                    : "__custom__"
+                }
+                onChange={(e) => {
+                  if (e.target.value !== "__custom__") {
+                    setDraftConflictField(e.target.value);
+                  }
+                }}
+                aria-label="Choose uploaded team column to compare"
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              >
+                {availableCompareFields.map((col) => (
+                  <option key={col} value={col}>
+                    Column: {col}
+                  </option>
+                ))}
+                <option value="Team Name">Built-in: Team Name</option>
+                <option value="Members">Built-in: Members</option>
+                <option value="__custom__">Custom column / label...</option>
+              </select>
+            )}
+
+            <input
+              type="text"
+              value={draftConflictField}
+              onChange={(e) => setDraftConflictField(e.target.value)}
+              placeholder="e.g. COLLEGE NAME or Organization"
+              className="min-w-[220px] flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-medium outline-none focus:border-indigo-500 sm:max-w-xs dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            />
+
+            <button
+              type="submit"
+              disabled={savingCompareField}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              <Check className="h-3.5 w-3.5" />
+              {savingCompareField ? "Saving..." : "Save Compare Field"}
+            </button>
+
+            {savedConflictField && (
+              <button
+                type="button"
+                onClick={() => setEditingCompareField(false)}
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300"
+              >
+                Cancel
+              </button>
+            )}
+          </form>
+        ) : (
+          <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-slate-500 dark:text-slate-400">
+              Currently comparing Evaluators against Participant column:
+            </span>
+            <span className="rounded-full bg-indigo-600 px-3 py-0.5 font-bold text-white">
+              {activeCompareField}
+            </span>
+          </div>
+        )}
+      </section>
 
       {/* File Upload Drop Box */}
       <div className="rounded-2xl border border-dashed border-indigo-300 bg-white p-6 dark:border-indigo-800 dark:bg-slate-900">
@@ -421,7 +677,7 @@ export function ParticipantUploader({ eventId }: { eventId: string }) {
       {/* Add Single Team Manually */}
       <form
         onSubmit={handleAddSingleTeam}
-        className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-2 lg:grid-cols-5 dark:border-slate-800 dark:bg-slate-900"
+        className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:grid-cols-2 lg:grid-cols-6 dark:border-slate-800 dark:bg-slate-900"
       >
         <input
           type="text"
@@ -452,6 +708,16 @@ export function ParticipantUploader({ eventId }: { eventId: string }) {
           placeholder="Team email"
           className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
         />
+        {!isCoreFieldName(activeCompareField) && (
+          <input
+            type="text"
+            value={manualCompareVal}
+            onChange={(e) => setManualCompareVal(e.target.value)}
+            placeholder={activeCompareField}
+            aria-label={activeCompareField}
+            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-indigo-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+          />
+        )}
         <button
           type="submit"
           className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
@@ -478,11 +744,20 @@ export function ParticipantUploader({ eventId }: { eventId: string }) {
                 <th className="px-4 py-3">Project</th>
                 <th className="px-4 py-3">Members</th>
                 <th className="px-4 py-3">Email</th>
-                {savedExtraColumns.map((col) => (
-                  <th key={col} className="px-4 py-3">
-                    {col}
-                  </th>
-                ))}
+                {savedExtraColumns.map((col) => {
+                  const isCompareCol =
+                    col.trim().toLowerCase() === activeCompareField.trim().toLowerCase();
+                  return (
+                    <th key={col} className="px-4 py-3">
+                      <span>{col}</span>
+                      {isCompareCol && (
+                        <span className="ml-1.5 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold normal-case text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300">
+                          Compare
+                        </span>
+                      )}
+                    </th>
+                  );
+                })}
                 <th className="px-4 py-3 text-right">Action</th>
               </tr>
             </thead>
@@ -511,19 +786,133 @@ export function ParticipantUploader({ eventId }: { eventId: string }) {
                     </td>
                   ))}
                   <td className="px-4 py-3 text-right">
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteTeam(team)}
-                      aria-label={`Delete ${team.team_name}`}
-                      className="rounded-lg p-1.5 text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => openEditTeam(team)}
+                        aria-label={`Edit ${team.team_name}`}
+                        className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                      >
+                        <Edit3 className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteTeam(team)}
+                        aria-label={`Delete ${team.team_name}`}
+                        className="rounded-lg p-1.5 text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* Edit Team Modal */}
+      {editingTeam && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex items-start justify-between gap-3">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-white">
+                Edit Team Details
+              </h3>
+              <button
+                type="button"
+                onClick={() => setEditingTeam(null)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveTeamEdit} className="mt-4 space-y-3">
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-500">
+                  Team Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editTeamName}
+                  onChange={(e) => setEditTeamName(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-500">
+                  Project Title
+                </label>
+                <input
+                  type="text"
+                  value={editProjectTitle}
+                  onChange={(e) => setEditProjectTitle(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-500">
+                  Members
+                </label>
+                <input
+                  type="text"
+                  value={editMembers}
+                  onChange={(e) => setEditMembers(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase text-slate-500">
+                  Email
+                </label>
+                <input
+                  type="email"
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                />
+              </div>
+
+              {!isCoreFieldName(activeCompareField) && (
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-indigo-600 dark:text-indigo-400">
+                    {activeCompareField} (Compare Field)
+                  </label>
+                  <input
+                    type="text"
+                    value={editCompareVal}
+                    onChange={(e) => setEditCompareVal(e.target.value)}
+                    placeholder={`Enter ${activeCompareField}`}
+                    className="mt-1 w-full rounded-xl border border-indigo-300 bg-white px-3 py-2 text-sm dark:border-indigo-700 dark:bg-slate-950 dark:text-white"
+                  />
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingTeam(null)}
+                  className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingTeamEdit}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  <Save className="h-4 w-4" />
+                  {savingTeamEdit ? "Saving..." : "Save Changes"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </div>

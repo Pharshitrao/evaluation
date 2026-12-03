@@ -31,6 +31,7 @@ export async function POST(request: Request) {
     const name = String(body.name ?? "").trim();
     const email = String(body.email ?? "").trim().toLowerCase();
     const password = String(body.password ?? "");
+    const organization = String(body.organization ?? "").trim();
     const meetingLink = String(body.meetingLink ?? "").trim();
 
     if (!eventId || !name || !email || password.length < 6) {
@@ -92,17 +93,32 @@ export async function POST(request: Request) {
       );
     }
 
+    const insertPayload: Record<string, string> = {
+      event_id: eventId,
+      user_id: userId,
+      name,
+      email,
+      meeting_link: meetingLink,
+    };
+    if (organization) {
+      insertPayload.organization = organization;
+    }
+
     const { data: inserted, error: insertErr } = await adminClient
       .from("evaluators")
-      .insert({
-        event_id: eventId,
-        user_id: userId,
-        name,
-        email,
-        meeting_link: meetingLink,
-      })
+      .insert(insertPayload)
       .select("*")
       .single();
+
+    if (insertErr && insertErr.message.includes("organization")) {
+      return NextResponse.json(
+        {
+          error:
+            "Database needs supabase/06_conflict_check.sql run in Supabase SQL Editor before saving Organizer/College names.",
+        },
+        { status: 400 }
+      );
+    }
 
     if (insertErr) {
       return NextResponse.json({ error: insertErr.message }, { status: 400 });
@@ -127,6 +143,7 @@ export async function PATCH(request: Request) {
     const body = await request.json();
     const id = String(body.id ?? "").trim();
     const name = String(body.name ?? "").trim();
+    const organization = String(body.organization ?? "").trim();
     const meetingLink = String(body.meetingLink ?? "").trim();
 
     if (!id || !name) {
@@ -137,12 +154,39 @@ export async function PATCH(request: Request) {
     }
 
     const adminClient = createAdminClient();
-    const { data, error } = await adminClient
+    const updatePayload: Record<string, string> = {
+      name,
+      meeting_link: meetingLink,
+      organization,
+    };
+
+    let { data, error } = await adminClient
       .from("evaluators")
-      .update({ name, meeting_link: meetingLink })
+      .update(updatePayload)
       .eq("id", id)
       .select("*")
       .single();
+
+    if (error && error.message.includes("organization")) {
+      if (!organization) {
+        const retry = await adminClient
+          .from("evaluators")
+          .update({ name, meeting_link: meetingLink })
+          .eq("id", id)
+          .select("*")
+          .single();
+        data = retry.data;
+        error = retry.error;
+      } else {
+        return NextResponse.json(
+          {
+            error:
+              "Database needs supabase/06_conflict_check.sql run in Supabase SQL Editor before saving Organizer/College names.",
+          },
+          { status: 400 }
+        );
+      }
+    }
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 400 });
