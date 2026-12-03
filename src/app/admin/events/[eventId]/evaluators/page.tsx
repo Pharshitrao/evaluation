@@ -15,7 +15,7 @@ export default async function EventEvaluatorsPage({
 
   const { data: event } = await supabase
     .from("events")
-    .select("*")
+    .select("id, name")
     .eq("id", eventId)
     .maybeSingle();
 
@@ -24,10 +24,7 @@ export default async function EventEvaluatorsPage({
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
       <EventSubNav eventId={eventId} eventName={event.name} />
-      <EvaluatorManager
-        eventId={eventId}
-        conflictFieldKey={(event.conflict_field_key as string | undefined) ?? ""}
-      />
+      <EvaluatorManager eventId={eventId} />
     </div>
   );
 }
