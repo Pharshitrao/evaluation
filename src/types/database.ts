@@ -2,6 +2,17 @@ export type UserRole = "admin" | "evaluator";
 
 export type EventStatus = "active" | "archived";
 
+export type ScoringMode = "points" | "rubric";
+
+export type RubricStatus = "draft" | "published";
+
+export interface RubricBand {
+  id: string;
+  title: string;
+  score: number;
+  sort_order: number;
+}
+
 export interface HackathonEvent {
   id: string;
   name: string;
@@ -11,6 +22,10 @@ export interface HackathonEvent {
   minutes_per_team: number;
   gap_minutes: number;
   status: EventStatus;
+  scoring_mode?: ScoringMode;
+  rubric_title?: string;
+  rubric_status?: RubricStatus;
+  rubric_bands?: RubricBand[];
   created_by: string;
   created_at: string;
 }
@@ -20,6 +35,8 @@ export interface EvaluationCriterion {
   event_id: string;
   name: string;
   max_score: number;
+  weight_percent?: number;
+  band_descriptions?: Record<string, string>;
   sort_order: number;
   created_at: string;
 }
@@ -75,4 +92,5 @@ export interface EvaluationScore {
   evaluation_id: string;
   criterion_id: string;
   score: number;
+  selected_band_id?: string | null;
 }

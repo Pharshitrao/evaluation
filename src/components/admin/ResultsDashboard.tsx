@@ -14,6 +14,9 @@ import type {
   EvaluationCriterion,
   EvaluationScore,
   EvaluatorProfile,
+  HackathonEvent,
+  RubricBand,
+  ScoringMode,
   Slot,
   Team,
 } from "@/types/database";
@@ -32,10 +35,11 @@ interface LeaderboardRow {
   totalScore: number;
   feedback: string;
   criterionScores: Record<string, number>;
+  criterionBands: Record<string, string | null>;
 }
 
 /**
- * Admin Results Dashboard: ranked leaderboard, Admin-only mark editor, feedback, and CSV export.
+ * Admin Results Dashboard: ranked leaderboard, Admin-only mark editor (points + rubric), feedback, and CSV export.
  */
 export function ResultsDashboard({
   eventId,
@@ -44,6 +48,8 @@ export function ResultsDashboard({
   eventId: string;
   eventName: string;
 }) {
+  const [scoringMode, setScoringMode] = useState<ScoringMode>("points");
+  const [rubricBands, setRubricBands] = useState<RubricBand[]>([]);
   const [criteria, setCriteria] = useState<EvaluationCriterion[]>([]);
   const [rows, setRows] = useState<LeaderboardRow[]>([]);
   const [search, setSearch] = useState("");
@@ -54,9 +60,9 @@ export function ResultsDashboard({
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  // Admin Edit Modal state
   const [editingRow, setEditingRow] = useState<LeaderboardRow | null>(null);
   const [editScores, setEditScores] = useState<Record<string, number>>({});
+  const [editBands, setEditBands] = useState<Record<string, string | null>>({});
   const [editFeedback, setEditFeedback] = useState("");
   const [editSubmitted, setEditSubmitted] = useState(true);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -67,8 +73,13 @@ export function ResultsDashboard({
       setError(null);
       const supabase = createClient();
 
-      const [criteriaRes, teamsRes, evalsProfRes, slotsRes, evalsRes] =
+      const [eventRes, criteriaRes, teamsRes, evalsProfRes, slotsRes, evalsRes] =
         await Promise.all([
+          supabase
+            .from("events")
+            .select("scoring_mode, rubric_bands")
+            .eq("id", eventId)
+            .single(),
           supabase
             .from("evaluation_criteria")
             .select("*")
@@ -91,6 +102,15 @@ export function ResultsDashboard({
         return;
       }
 
+      const evData = eventRes.data as Partial<HackathonEvent> | null;
+      const loadedMode: ScoringMode =
+        evData?.scoring_mode === "rubric" ? "rubric" : "points";
+      const loadedBands = Array.isArray(evData?.rubric_bands)
+        ? ([...evData.rubric_bands] as RubricBand[]).sort(
+            (a, b) => a.sort_order - b.sort_order
+          )
+        : [];
+
       const loadedCriteria = (criteriaRes.data ?? []) as EvaluationCriterion[];
       const loadedTeams = (teamsRes.data ?? []) as Team[];
       const loadedEvaluators = (evalsProfRes.data ?? []) as EvaluatorProfile[];
@@ -101,16 +121,24 @@ export function ResultsDashboard({
         loadedEvaluations.length > 0
           ? await supabase
               .from("evaluation_scores")
-              .select("id, evaluation_id, criterion_id, score, evaluations!inner(event_id)")
+              .select(
+                "id, evaluation_id, criterion_id, score, selected_band_id, evaluations!inner(event_id)"
+              )
               .eq("evaluations.event_id", eventId)
           : { data: [] };
 
       const scoreRows = (scoreData ?? []) as unknown as EvaluationScore[];
       const scoresByEvalId = new Map<string, Record<string, number>>();
+      const bandsByEvalId = new Map<string, Record<string, string | null>>();
+
       for (const s of scoreRows) {
         const current = scoresByEvalId.get(s.evaluation_id) ?? {};
         current[s.criterion_id] = Number(s.score);
         scoresByEvalId.set(s.evaluation_id, current);
+
+        const currentBands = bandsByEvalId.get(s.evaluation_id) ?? {};
+        currentBands[s.criterion_id] = s.selected_band_id ?? null;
+        bandsByEvalId.set(s.evaluation_id, currentBands);
       }
 
       const evaluatorMap = new Map(loadedEvaluators.map((e) => [e.id, e]));
@@ -146,6 +174,9 @@ export function ResultsDashboard({
           criterionScores: evaluation
             ? scoresByEvalId.get(evaluation.id) ?? {}
             : {},
+          criterionBands: evaluation
+            ? bandsByEvalId.get(evaluation.id) ?? {}
+            : {},
         };
       });
 
@@ -153,6 +184,8 @@ export function ResultsDashboard({
         (a, b) => b.totalScore - a.totalScore || a.teamName.localeCompare(b.teamName)
       );
 
+      setScoringMode(loadedMode);
+      setRubricBands(loadedBands);
       setCriteria(loadedCriteria);
       setRows(combined);
       setLoading(false);
@@ -167,9 +200,26 @@ export function ResultsDashboard({
     return () => clearTimeout(timer);
   }, [loadResults]);
 
+  const maxBandScore = useMemo(
+    () => Math.max(0, ...rubricBands.map((b) => Number(b.score) || 0)),
+    [rubricBands]
+  );
+
+  const getCriterionMax = useCallback(
+    (c: EvaluationCriterion) => {
+      if (scoringMode === "rubric") {
+        return Number(
+          ((maxBandScore * Number(c.weight_percent ?? 0)) / 100).toFixed(2)
+        );
+      }
+      return Number(c.max_score);
+    },
+    [maxBandScore, scoringMode]
+  );
+
   const maxPossible = useMemo(
-    () => criteria.reduce((sum, c) => sum + Number(c.max_score), 0),
-    [criteria]
+    () => criteria.reduce((sum, c) => sum + getCriterionMax(c), 0),
+    [criteria, getCriterionMax]
   );
 
   const filteredRows = useMemo(() => {
@@ -196,11 +246,14 @@ export function ResultsDashboard({
 
   const openAdminEdit = (row: LeaderboardRow) => {
     const initial: Record<string, number> = {};
+    const initialBands: Record<string, string | null> = {};
     for (const c of criteria) {
       initial[c.id] = row.criterionScores[c.id] ?? 0;
+      initialBands[c.id] = row.criterionBands[c.id] ?? null;
     }
     setEditingRow(row);
     setEditScores(initial);
+    setEditBands(initialBands);
     setEditFeedback(row.feedback);
     setEditSubmitted(row.status === "Submitted");
     setError(null);
@@ -265,8 +318,11 @@ export function ResultsDashboard({
         evaluation_id: targetEvalId as string,
         criterion_id: c.id,
         score: Number(
-          Math.min(Number(c.max_score), Math.max(0, Number(editScores[c.id]) || 0)).toFixed(2)
+          Math.min(getCriterionMax(c), Math.max(0, Number(editScores[c.id]) || 0)).toFixed(
+            2
+          )
         ),
+        selected_band_id: editBands[c.id] ?? null,
       }));
 
       const { error: scoreErr } = await supabase
@@ -294,8 +350,8 @@ export function ResultsDashboard({
       "Email",
       "Evaluator",
       "Status",
-      ...criteria.map((c) => `${c.name} (/${c.max_score})`),
-      `Total (/${maxPossible})`,
+      ...criteria.map((c) => `${c.name} (/${getCriterionMax(c)})`),
+      `Total (/${maxPossible.toFixed(1)})`,
       "Feedback",
     ];
 
@@ -339,7 +395,10 @@ export function ResultsDashboard({
           </h2>
           <p className="text-sm text-slate-600 dark:text-slate-300">
             Live rankings, feedback, and Admin-only mark adjustments for{" "}
-            <strong>{eventName}</strong>.
+            <strong>{eventName}</strong>{" "}
+            <span className="text-xs text-slate-500">
+              ({scoringMode === "rubric" ? "Weighted Rubric Mode" : "0–10 Points Mode"})
+            </span>
           </p>
         </div>
 
@@ -442,6 +501,11 @@ export function ResultsDashboard({
                 {criteria.map((c) => (
                   <th key={c.id} className="px-3 py-3 text-center">
                     {c.name}
+                    {scoringMode === "rubric" && (
+                      <span className="block text-[10px] font-normal text-slate-400">
+                        {c.weight_percent ?? 0}%
+                      </span>
+                    )}
                   </th>
                 ))}
                 <th className="px-4 py-3 text-right">Total</th>
@@ -548,31 +612,67 @@ export function ResultsDashboard({
             </div>
 
             <form onSubmit={handleSaveAdminEdit} className="mt-5 space-y-4">
-              {criteria.map((c) => (
-                <div
-                  key={c.id}
-                  className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3.5 py-2.5 dark:border-slate-800"
-                >
-                  <label className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                    {c.name} <span className="text-xs text-slate-400">(/{c.max_score})</span>
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    max={Number(c.max_score)}
-                    step={0.5}
-                    value={editScores[c.id] ?? 0}
-                    onChange={(e) => {
-                      const val = Math.min(
-                        Number(c.max_score),
-                        Math.max(0, Number(e.target.value) || 0)
-                      );
-                      setEditScores((prev) => ({ ...prev, [c.id]: val }));
-                    }}
-                    className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-center text-sm font-bold dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                  />
-                </div>
-              ))}
+              {criteria.map((c) => {
+                const critMax = getCriterionMax(c);
+                return (
+                  <div
+                    key={c.id}
+                    className="space-y-2 rounded-xl border border-slate-200 px-3.5 py-2.5 dark:border-slate-800"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <label className="text-sm font-medium text-slate-800 dark:text-slate-200">
+                        {c.name}{" "}
+                        <span className="text-xs text-slate-400">
+                          (/{critMax.toFixed(1)})
+                        </span>
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={critMax}
+                        step={0.5}
+                        value={editScores[c.id] ?? 0}
+                        onChange={(e) => {
+                          const val = Math.min(
+                            critMax,
+                            Math.max(0, Number(e.target.value) || 0)
+                          );
+                          setEditScores((prev) => ({ ...prev, [c.id]: val }));
+                        }}
+                        className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-center text-sm font-bold dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                      />
+                    </div>
+
+                    {scoringMode === "rubric" && rubricBands.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {rubricBands.map((band) => (
+                          <button
+                            key={band.id}
+                            type="button"
+                            onClick={() => {
+                              const weighted = Number(
+                                (
+                                  (Number(band.score) * Number(c.weight_percent ?? 0)) /
+                                  100
+                                ).toFixed(2)
+                              );
+                              setEditScores((prev) => ({ ...prev, [c.id]: weighted }));
+                              setEditBands((prev) => ({ ...prev, [c.id]: band.id }));
+                            }}
+                            className={`rounded-lg border px-2 py-1 text-[11px] font-medium ${
+                              editBands[c.id] === band.id
+                                ? "border-blue-600 bg-blue-50 text-blue-700 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-300"
+                                : "border-slate-200 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                            }`}
+                          >
+                            {band.title} ({band.score})
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
 
               <div className="flex items-center justify-between rounded-xl bg-indigo-50 px-4 py-2.5 text-sm font-bold text-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-200">
                 <span>New Total</span>

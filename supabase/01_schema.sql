@@ -21,6 +21,16 @@ create table if not exists public.events (
   minutes_per_team integer not null default 10 check (minutes_per_team between 1 and 180),
   gap_minutes integer not null default 2 check (gap_minutes between 0 and 60),
   status text not null default 'active' check (status in ('active', 'archived')),
+  scoring_mode text not null default 'points' check (scoring_mode in ('points', 'rubric')),
+  rubric_title text not null default '',
+  rubric_status text not null default 'draft' check (rubric_status in ('draft', 'published')),
+  rubric_bands jsonb not null default '[
+    {"id":"band-1","title":"Excellent","score":100,"sort_order":1},
+    {"id":"band-2","title":"Good","score":75,"sort_order":2},
+    {"id":"band-3","title":"Average","score":50,"sort_order":3},
+    {"id":"band-4","title":"Below Average","score":25,"sort_order":4},
+    {"id":"band-5","title":"Poor","score":0,"sort_order":5}
+  ]'::jsonb,
   created_by uuid not null references auth.users(id) on delete cascade,
   created_at timestamptz not null default now()
 );
@@ -61,6 +71,8 @@ create table if not exists public.evaluation_criteria (
   event_id uuid not null references public.events(id) on delete cascade,
   name text not null,
   max_score numeric(4,2) not null default 10 check (max_score > 0 and max_score <= 10),
+  weight_percent numeric(5,2) not null default 20 check (weight_percent >= 0 and weight_percent <= 100),
+  band_descriptions jsonb not null default '{}'::jsonb,
   sort_order integer not null default 0,
   created_at timestamptz not null default now()
 );
@@ -158,12 +170,13 @@ create trigger trg_touch_evaluation_updated_at
 before update on public.evaluations
 for each row execute function public.touch_evaluation_updated_at();
 
--- 8. Individual Criterion Scores (supports decimal scores 0..10 and custom criteria)
+-- 8. Individual Criterion Scores (supports decimal scores and rubric weighted scores)
 create table if not exists public.evaluation_scores (
   id uuid primary key default gen_random_uuid(),
   evaluation_id uuid not null references public.evaluations(id) on delete cascade,
   criterion_id uuid not null references public.evaluation_criteria(id) on delete cascade,
-  score numeric(4,2) not null default 0 check (score >= 0 and score <= 10),
+  score numeric(6,2) not null default 0 check (score >= 0 and score <= 1000),
+  selected_band_id text,
   unique (evaluation_id, criterion_id)
 );
 

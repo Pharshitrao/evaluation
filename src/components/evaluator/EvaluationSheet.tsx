@@ -19,12 +19,20 @@ import {
 import { createClient } from "@/lib/supabase/client";
 import { ErrorBanner } from "@/components/ui/StatusBanner";
 import { VoiceFeedbackBox } from "@/components/evaluator/VoiceFeedbackBox";
-import type { EvaluationCriterion, Team } from "@/types/database";
+import type {
+  EvaluationCriterion,
+  RubricBand,
+  ScoringMode,
+  Team,
+} from "@/types/database";
 
 interface EvaluationSheetProps {
   slotId: string;
   eventId: string;
   eventName: string;
+  scoringMode: ScoringMode;
+  rubricTitle: string;
+  rubricBands: RubricBand[];
   evaluatorId: string;
   meetingLink: string;
   slotDate: string;
@@ -38,15 +46,19 @@ interface EvaluationSheetProps {
     is_submitted: boolean;
   } | null;
   initialScores: Record<string, number>;
+  initialBandIds: Record<string, string>;
 }
 
 /**
- * Interactive scoring sheet with Excel team details, decimal criteria (0-10), voice dictation, autosave, and submit lock.
+ * Interactive scoring sheet supporting both Simple Points (0-10) and Weighted Rubric Matrix mode.
  */
 export function EvaluationSheet({
   slotId,
   eventId,
   eventName,
+  scoringMode,
+  rubricTitle,
+  rubricBands,
   evaluatorId,
   meetingLink,
   slotDate,
@@ -56,6 +68,7 @@ export function EvaluationSheet({
   criteria,
   initialEvaluation,
   initialScores,
+  initialBandIds,
 }: EvaluationSheetProps) {
   const [started, setStarted] = useState(Boolean(initialEvaluation));
   const [evaluationId, setEvaluationId] = useState<string | null>(
@@ -68,6 +81,9 @@ export function EvaluationSheet({
     }
     return map;
   });
+  const [selectedBands, setSelectedBands] = useState<Record<string, string>>(
+    () => ({ ...initialBandIds })
+  );
   const [feedback, setFeedback] = useState(initialEvaluation?.feedback ?? "");
   const [isSubmitted, setIsSubmitted] = useState(
     initialEvaluation?.is_submitted ?? false
@@ -82,6 +98,7 @@ export function EvaluationSheet({
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const evaluationIdRef = useRef<string | null>(initialEvaluation?.id ?? null);
   const scoresRef = useRef(scores);
+  const selectedBandsRef = useRef(selectedBands);
   const feedbackRef = useRef(feedback);
   const isSubmittedRef = useRef(isSubmitted);
 
@@ -90,12 +107,32 @@ export function EvaluationSheet({
   }, [scores]);
 
   useEffect(() => {
+    selectedBandsRef.current = selectedBands;
+  }, [selectedBands]);
+
+  useEffect(() => {
     feedbackRef.current = feedback;
   }, [feedback]);
 
   useEffect(() => {
     isSubmittedRef.current = isSubmitted;
   }, [isSubmitted]);
+
+  const maxBandScore = useMemo(
+    () => Math.max(0, ...rubricBands.map((b) => Number(b.score) || 0)),
+    [rubricBands]
+  );
+
+  const getCriterionMax = useCallback(
+    (c: EvaluationCriterion) => {
+      if (scoringMode === "rubric") {
+        const weight = Number(c.weight_percent ?? 0);
+        return Number(((maxBandScore * weight) / 100).toFixed(2));
+      }
+      return Number(c.max_score);
+    },
+    [maxBandScore, scoringMode]
+  );
 
   const totalScore = useMemo(
     () =>
@@ -107,8 +144,8 @@ export function EvaluationSheet({
   );
 
   const maxTotal = useMemo(
-    () => criteria.reduce((sum, c) => sum + Number(c.max_score), 0),
-    [criteria]
+    () => criteria.reduce((sum, c) => sum + getCriterionMax(c), 0),
+    [criteria, getCriterionMax]
   );
 
   const extraDetailEntries = useMemo(
@@ -122,6 +159,7 @@ export function EvaluationSheet({
   const persistEvaluation = useCallback(
     async (
       nextScores: Record<string, number>,
+      nextBands: Record<string, string>,
       nextFeedback: string,
       submitFlag: boolean
     ) => {
@@ -164,13 +202,17 @@ export function EvaluationSheet({
           setEvaluationId(activeEvalId);
         }
 
-        const scoreRows = criteria.map((c) => ({
-          evaluation_id: activeEvalId as string,
-          criterion_id: c.id,
-          score: Number(
-            Math.min(Number(c.max_score), Math.max(0, Number(nextScores[c.id]) || 0)).toFixed(2)
-          ),
-        }));
+        const scoreRows = criteria.map((c) => {
+          const critMax = Math.max(getCriterionMax(c), 0);
+          return {
+            evaluation_id: activeEvalId as string,
+            criterion_id: c.id,
+            score: Number(
+              Math.min(critMax, Math.max(0, Number(nextScores[c.id]) || 0)).toFixed(2)
+            ),
+            selected_band_id: nextBands[c.id] ?? null,
+          };
+        });
 
         const { error: scoreErr } = await supabase
           .from("evaluation_scores")
@@ -178,7 +220,6 @@ export function EvaluationSheet({
 
         if (scoreErr) throw new Error(scoreErr.message);
 
-        // Save feedback, total, and only then flip is_submitted = true if submitting
         const { error: updErr } = await supabase
           .from("evaluations")
           .update({
@@ -209,16 +250,20 @@ export function EvaluationSheet({
         return false;
       }
     },
-    [criteria, evaluatorId, eventId, slotId, team.id]
+    [criteria, evaluatorId, eventId, getCriterionMax, slotId, team.id]
   );
 
   const scheduleAutosave = useCallback(
-    (nextScores: Record<string, number>, nextFeedback: string) => {
+    (
+      nextScores: Record<string, number>,
+      nextBands: Record<string, string>,
+      nextFeedback: string
+    ) => {
       if (isSubmittedRef.current) return;
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       setSaveState("saving");
       saveTimerRef.current = setTimeout(() => {
-        persistEvaluation(nextScores, nextFeedback, false);
+        persistEvaluation(nextScores, nextBands, nextFeedback, false);
       }, 650);
     },
     [persistEvaluation]
@@ -233,21 +278,37 @@ export function EvaluationSheet({
   const handleStartEvaluation = async () => {
     setStarted(true);
     if (!evaluationId) {
-      await persistEvaluation(scores, feedback, false);
+      await persistEvaluation(scores, selectedBands, feedback, false);
     }
   };
 
   const handleScoreChange = (criterion: EvaluationCriterion, rawValue: string) => {
     if (isSubmittedRef.current) return;
     const parsed = rawValue === "" ? 0 : Number(rawValue);
+    const critMax = getCriterionMax(criterion);
     const clamped = Number.isNaN(parsed)
       ? 0
-      : Math.min(Number(criterion.max_score), Math.max(0, parsed));
+      : Math.min(critMax, Math.max(0, parsed));
 
     const nextScores = { ...scoresRef.current, [criterion.id]: clamped };
     scoresRef.current = nextScores;
     setScores(nextScores);
-    scheduleAutosave(nextScores, feedbackRef.current);
+    scheduleAutosave(nextScores, selectedBandsRef.current, feedbackRef.current);
+  };
+
+  const handleSelectBand = (criterion: EvaluationCriterion, band: RubricBand) => {
+    if (isSubmittedRef.current) return;
+    const weight = Number(criterion.weight_percent ?? 0);
+    const weightedScore = Number(((Number(band.score) * weight) / 100).toFixed(2));
+
+    const nextBands = { ...selectedBandsRef.current, [criterion.id]: band.id };
+    const nextScores = { ...scoresRef.current, [criterion.id]: weightedScore };
+
+    selectedBandsRef.current = nextBands;
+    scoresRef.current = nextScores;
+    setSelectedBands(nextBands);
+    setScores(nextScores);
+    scheduleAutosave(nextScores, nextBands, feedbackRef.current);
   };
 
   const handleFeedbackChange = useCallback(
@@ -255,7 +316,7 @@ export function EvaluationSheet({
       if (isSubmittedRef.current) return;
       feedbackRef.current = nextFeedback;
       setFeedback(nextFeedback);
-      scheduleAutosave(scoresRef.current, nextFeedback);
+      scheduleAutosave(scoresRef.current, selectedBandsRef.current, nextFeedback);
     },
     [scheduleAutosave]
   );
@@ -273,7 +334,12 @@ export function EvaluationSheet({
     if (!confirmed) return;
 
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
-    const ok = await persistEvaluation(scoresRef.current, feedbackRef.current, true);
+    const ok = await persistEvaluation(
+      scoresRef.current,
+      selectedBandsRef.current,
+      feedbackRef.current,
+      true
+    );
     if (ok) {
       isSubmittedRef.current = true;
       setIsSubmitted(true);
@@ -343,7 +409,6 @@ export function EvaluationSheet({
           </div>
         </div>
 
-        {/* Extra Excel Details uploaded by Admin */}
         {extraDetailEntries.length > 0 && (
           <div className="mt-5 border-t border-slate-100 pt-4 dark:border-slate-800">
             <h2 className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
@@ -399,7 +464,6 @@ export function EvaluationSheet({
 
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
 
-      {/* Locked Confirmation Banner once Submitted */}
       {started && isSubmitted && (
         <div
           role="status"
@@ -423,11 +487,15 @@ export function EvaluationSheet({
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4 dark:border-slate-800">
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-                Scoring Sheet
+                {scoringMode === "rubric" && rubricTitle
+                  ? rubricTitle
+                  : "Scoring Sheet"}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {isSubmitted
                   ? "Read-only view of your submitted scores."
+                  : scoringMode === "rubric"
+                  ? "Select a rating band for each criterion (weighted score calculates automatically)."
                   : "Decimals allowed (e.g. 7.5). Drafts autosave, then click Submit Final Marks below when done."}
               </p>
             </div>
@@ -458,53 +526,122 @@ export function EvaluationSheet({
             </div>
           </div>
 
+          {/* Criteria List: Rubric Mode vs Simple Points Mode */}
           <div className="mt-5 space-y-5">
-            {criteria.map((criterion) => {
-              const current = scores[criterion.id] ?? 0;
-              return (
-                <div
-                  key={criterion.id}
-                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label
-                      htmlFor={`score-${criterion.id}`}
-                      className="text-sm font-semibold text-slate-900 dark:text-white"
-                    >
-                      {criterion.name}
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <input
-                        id={`score-${criterion.id}`}
-                        type="number"
-                        disabled={isSubmitted}
-                        min={0}
-                        max={Number(criterion.max_score)}
-                        step={0.5}
-                        value={current}
-                        onChange={(e) => handleScoreChange(criterion, e.target.value)}
-                        className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-center text-sm font-bold text-slate-900 outline-none focus:border-indigo-500 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:disabled:bg-slate-800"
-                      />
-                      <span className="text-xs text-slate-500">
-                        / {Number(criterion.max_score)}
+            {scoringMode === "rubric" && rubricBands.length > 0 ? (
+              criteria.map((criterion) => {
+                const weight = Number(criterion.weight_percent ?? 0);
+                const critMax = getCriterionMax(criterion);
+                const currentScore = scores[criterion.id] ?? 0;
+                const activeBandId = selectedBands[criterion.id];
+
+                return (
+                  <div
+                    key={criterion.id}
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-slate-900 dark:text-white">
+                          {criterion.name}
+                        </span>
+                        <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-semibold text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                          Weight: {weight}%
+                        </span>
+                      </div>
+                      <span className="text-sm font-bold text-indigo-600 dark:text-indigo-400">
+                        {currentScore.toFixed(1)} / {critMax.toFixed(1)} pts
                       </span>
                     </div>
-                  </div>
 
-                  <input
-                    type="range"
-                    disabled={isSubmitted}
-                    min={0}
-                    max={Number(criterion.max_score)}
-                    step={0.5}
-                    value={current}
-                    onChange={(e) => handleScoreChange(criterion, e.target.value)}
-                    aria-label={`${criterion.name} slider`}
-                    className="mt-3 h-2 w-full cursor-pointer accent-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
-                  />
-                </div>
-              );
-            })}
+                    <div className="mt-3 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+                      {rubricBands.map((band) => {
+                        const isSelected = activeBandId === band.id;
+                        const desc = criterion.band_descriptions?.[band.id] ?? "";
+                        return (
+                          <button
+                            key={band.id}
+                            type="button"
+                            disabled={isSubmitted}
+                            onClick={() => handleSelectBand(criterion, band)}
+                            className={`flex flex-col justify-between rounded-xl border-2 p-3 text-left transition disabled:cursor-not-allowed ${
+                              isSelected
+                                ? "border-blue-600 bg-blue-50 shadow-sm dark:border-blue-500 dark:bg-blue-950/40"
+                                : "border-slate-200 bg-white hover:border-slate-300 dark:border-slate-800 dark:bg-slate-900"
+                            }`}
+                          >
+                            <div>
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-xs font-bold text-slate-900 dark:text-white">
+                                  {band.title}
+                                </span>
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                                  {band.score}
+                                </span>
+                              </div>
+                              {desc && (
+                                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600 dark:text-slate-400">
+                                  {desc}
+                                </p>
+                              )}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })
+            ) : (
+              criteria.map((criterion) => {
+                const current = scores[criterion.id] ?? 0;
+                return (
+                  <div
+                    key={criterion.id}
+                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor={`score-${criterion.id}`}
+                        className="text-sm font-semibold text-slate-900 dark:text-white"
+                      >
+                        {criterion.name}
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          id={`score-${criterion.id}`}
+                          type="number"
+                          disabled={isSubmitted}
+                          min={0}
+                          max={Number(criterion.max_score)}
+                          step={0.5}
+                          value={current}
+                          onChange={(e) =>
+                            handleScoreChange(criterion, e.target.value)
+                          }
+                          className="w-20 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-center text-sm font-bold text-slate-900 outline-none focus:border-indigo-500 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-white dark:disabled:bg-slate-800"
+                        />
+                        <span className="text-xs text-slate-500">
+                          / {Number(criterion.max_score)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <input
+                      type="range"
+                      disabled={isSubmitted}
+                      min={0}
+                      max={Number(criterion.max_score)}
+                      step={0.5}
+                      value={current}
+                      onChange={(e) => handleScoreChange(criterion, e.target.value)}
+                      aria-label={`${criterion.name} slider`}
+                      className="mt-3 h-2 w-full cursor-pointer accent-indigo-600 disabled:cursor-not-allowed disabled:opacity-50"
+                    />
+                  </div>
+                );
+              })
+            )}
           </div>
 
           <div className="mt-6">
