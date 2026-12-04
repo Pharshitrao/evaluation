@@ -9,8 +9,13 @@ import {
 } from "lucide-react";
 import { requireAdmin } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
+import { ensureRoundsAndCriteria } from "@/lib/rounds/ensureRounds";
 import { EventSubNav } from "@/components/admin/EventSubNav";
-import { EventRoundControl } from "@/components/admin/EventRoundControl";
+import {
+  EventRoundControl,
+  type RoundStats,
+} from "@/components/admin/EventRoundControl";
+import type { EventRound } from "@/types/database";
 
 export default async function AdminEventOverviewPage({
   params,
@@ -21,23 +26,21 @@ export default async function AdminEventOverviewPage({
   const { eventId } = await params;
   const supabase = await createClient();
 
-  const { data: event } = await supabase
-    .from("events")
-    .select("*")
-    .eq("id", eventId)
-    .maybeSingle();
-
-  if (!event) notFound();
-
-  const [criteriaRes, teamsRes, evaluatorsRes, slotsRes, evalsRes] =
+  const [eventRes, roundsRes, criteriaRes, teamsRes, evaluatorsRes, slotsRes, evalsRes] =
     await Promise.all([
+      supabase.from("events").select("*").eq("id", eventId).maybeSingle(),
+      supabase
+        .from("event_rounds")
+        .select("*")
+        .eq("event_id", eventId)
+        .order("round_number", { ascending: true }),
       supabase
         .from("evaluation_criteria")
-        .select("*", { count: "exact", head: true })
+        .select("round_number")
         .eq("event_id", eventId),
       supabase
         .from("teams")
-        .select("*", { count: "exact", head: true })
+        .select("id, max_qualified_round")
         .eq("event_id", eventId),
       supabase
         .from("evaluators")
@@ -45,7 +48,7 @@ export default async function AdminEventOverviewPage({
         .eq("event_id", eventId),
       supabase
         .from("slots")
-        .select("*", { count: "exact", head: true })
+        .select("id, round_number")
         .eq("event_id", eventId),
       supabase
         .from("evaluations")
@@ -53,10 +56,38 @@ export default async function AdminEventOverviewPage({
         .eq("event_id", eventId),
     ]);
 
+  const event = eventRes.data;
+  if (!event) notFound();
+
+  const totalRounds = Math.max(1, event.total_rounds ?? 1);
+  const currentRound = Math.max(1, event.current_round ?? 1);
+  const criteriaRows = criteriaRes.data ?? [];
+
+  const initialRounds = await ensureRoundsAndCriteria(
+    supabase,
+    eventId,
+    totalRounds,
+    currentRound,
+    {
+      rounds: (roundsRes.data ?? []) as EventRound[],
+      criteriaRounds: criteriaRows.map((c) => c.round_number ?? 1),
+    }
+  );
+
+  const teams = teamsRes.data ?? [];
+  const slots = slotsRes.data ?? [];
+  const initialStatsByRound: Record<number, RoundStats> = {};
+  for (let r = 1; r <= totalRounds; r += 1) {
+    initialStatsByRound[r] = {
+      qualifiedTeams: teams.filter((t) => (t.max_qualified_round ?? 1) >= r).length,
+      slotsCount: slots.filter((s) => (s.round_number ?? 1) === r).length,
+    };
+  }
+
   const cards = [
     {
       title: "1. Scoring Criteria",
-      count: `${criteriaRes.count ?? 0} criteria`,
+      count: `${criteriaRows.length} criteria`,
       description: "Choose Simple Points (0–10) or Rubric Matrix per round and Publish.",
       href: `/admin/events/${eventId}/criteria`,
       icon: ListChecks,
@@ -64,7 +95,7 @@ export default async function AdminEventOverviewPage({
     },
     {
       title: "2. Participant Teams",
-      count: `${teamsRes.count ?? 0} teams`,
+      count: `${teams.length} teams`,
       description: "Upload CSV or Excel file with team details.",
       href: `/admin/events/${eventId}/participants`,
       icon: Users,
@@ -80,7 +111,7 @@ export default async function AdminEventOverviewPage({
     },
     {
       title: "4. Time Slots",
-      count: `${slotsRes.count ?? 0} slots assigned`,
+      count: `${slots.length} slots assigned`,
       description: "Auto-divide teams evenly, review, edit & confirm slots.",
       href: `/admin/events/${eventId}/schedule`,
       icon: CalendarClock,
@@ -102,8 +133,10 @@ export default async function AdminEventOverviewPage({
 
       <EventRoundControl
         eventId={eventId}
-        initialTotalRounds={event.total_rounds ?? 1}
-        initialCurrentRound={event.current_round ?? 1}
+        initialTotalRounds={totalRounds}
+        initialCurrentRound={currentRound}
+        initialRounds={initialRounds}
+        initialStatsByRound={initialStatsByRound}
       />
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -113,6 +146,7 @@ export default async function AdminEventOverviewPage({
             <Link
               key={card.href}
               href={card.href}
+              prefetch={true}
               className="group flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-indigo-400 hover:shadow-md dark:border-slate-800 dark:bg-slate-900 dark:hover:border-indigo-500"
             >
               <div>

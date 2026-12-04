@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import { requireAdmin } from "@/lib/auth/session";
 import { createClient } from "@/lib/supabase/server";
+import { loadRoundResultsSnapshot } from "@/lib/results/buildRoundLeaderboard";
 import { EventSubNav } from "@/components/admin/EventSubNav";
 import { ResultsDashboard } from "@/components/admin/ResultsDashboard";
 
@@ -24,11 +25,17 @@ export default async function EventResultsPage({
 
   if (!event) notFound();
 
-  const totalRounds = event.total_rounds ?? 1;
-  const currentRound = event.current_round ?? 1;
+  const totalRounds = Math.max(1, event.total_rounds ?? 1);
+  const currentRound = Math.max(1, event.current_round ?? 1);
   const initialRound = Math.min(
     totalRounds,
     Math.max(1, Number(round) || currentRound)
+  );
+
+  const initialSnapshot = await loadRoundResultsSnapshot(
+    supabase,
+    eventId,
+    initialRound
   );
 
   return (
@@ -39,6 +46,7 @@ export default async function EventResultsPage({
         eventName={event.name}
         initialRound={initialRound}
         totalRounds={totalRounds}
+        initialSnapshot={initialSnapshot}
       />
     </div>
   );

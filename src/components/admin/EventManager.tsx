@@ -22,13 +22,21 @@ import type { HackathonEvent } from "@/types/database";
 const MAX_ACTIVE_EVENTS = 3;
 
 /**
- * Admin Hub component to create and manage up to 3 active hackathon events at once.
+ * Admin Hub component to create and manage up to 3 active hackathon events at once (supports any number of rounds).
  */
-export function EventManager({ adminUserId }: { adminUserId: string }) {
-  const [events, setEvents] = useState<HackathonEvent[]>([]);
-  const [loading, setLoading] = useState(true);
+export function EventManager({
+  adminUserId,
+  initialEvents,
+  initialError = null,
+}: {
+  adminUserId: string;
+  initialEvents?: HackathonEvent[];
+  initialError?: string | null;
+}) {
+  const [events, setEvents] = useState<HackathonEvent[]>(initialEvents ?? []);
+  const [loading, setLoading] = useState(initialEvents === undefined);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError);
   const [success, setSuccess] = useState<string | null>(null);
 
   const [name, setName] = useState("");
@@ -59,6 +67,7 @@ export function EventManager({ adminUserId }: { adminUserId: string }) {
   }, []);
 
   useEffect(() => {
+    if (initialEvents !== undefined) return;
     let active = true;
     const supabase = createClient();
     supabase
@@ -77,7 +86,7 @@ export function EventManager({ adminUserId }: { adminUserId: string }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [initialEvents]);
 
   const activeEvents = events.filter((e) => e.status === "active");
   const archivedEvents = events.filter((e) => e.status === "archived");
@@ -102,7 +111,7 @@ export function EventManager({ adminUserId }: { adminUserId: string }) {
       start_time: startTime || null,
       minutes_per_team: Number(minutesPerTeam) || 10,
       gap_minutes: Number(gapMinutes) || 0,
-      total_rounds: Math.min(3, Math.max(1, Number(totalRounds) || 1)),
+      total_rounds: Math.max(1, Math.floor(Number(totalRounds) || 1)),
       current_round: 1,
       status: "active",
       created_by: adminUserId,
@@ -280,19 +289,31 @@ export function EventManager({ adminUserId }: { adminUserId: string }) {
           </div>
 
           <div className="sm:col-span-2">
-            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
-              Number of Rounds (1–3)
-            </label>
-            <select
-              disabled={!canCreateMore || saving}
-              value={totalRounds}
-              onChange={(e) => setTotalRounds(Number(e.target.value))}
-              className="mt-1.5 w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-medium outline-none focus:border-indigo-500 disabled:opacity-50 sm:max-w-xs dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            <label
+              htmlFor="create-event-rounds"
+              className="block text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300"
             >
-              <option value={1}>1 Round (Single Judging Round)</option>
-              <option value={2}>2 Rounds (Qualifier + Finals)</option>
-              <option value={3}>3 Rounds (Round 1 → Semifinals → Finals)</option>
-            </select>
+              Number of Rounds (Any Number)
+            </label>
+            <div className="mt-1.5 flex flex-wrap items-center gap-3">
+              <input
+                id="create-event-rounds"
+                type="number"
+                min={1}
+                step={1}
+                disabled={!canCreateMore || saving}
+                value={totalRounds}
+                onChange={(e) =>
+                  setTotalRounds(Math.max(1, Math.floor(Number(e.target.value) || 1)))
+                }
+                className="w-36 rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm font-semibold outline-none focus:border-indigo-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                Enter any number of rounds (1, 2, 3, 5, etc.). You manage each round
+                yourself — qualifying teams in Results, publishing Criteria per round,
+                scheduling slots, and activating rounds.
+              </span>
+            </div>
           </div>
 
           <div className="sm:col-span-2">

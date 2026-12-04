@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { CheckCircle2, Layers, Play, Trophy } from "lucide-react";
+import { CheckCircle2, Layers, Play, Plus, Trophy } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { ensureRoundsAndCriteria } from "@/lib/rounds/ensureRounds";
 import {
@@ -12,28 +12,35 @@ import {
 } from "@/components/ui/StatusBanner";
 import type { EventRound } from "@/types/database";
 
-interface RoundStats {
+export interface RoundStats {
   qualifiedTeams: number;
   slotsCount: number;
 }
 
 /**
- * Manages round count (1-3), shows each round's criteria/schedule status, and switches the active round.
+ * Self-managed Event Rounds control: allows configuring any number of rounds (>= 1) and activating rounds.
  */
 export function EventRoundControl({
   eventId,
   initialTotalRounds,
   initialCurrentRound,
+  initialRounds,
+  initialStatsByRound,
 }: {
   eventId: string;
   initialTotalRounds: number;
   initialCurrentRound: number;
+  initialRounds?: EventRound[];
+  initialStatsByRound?: Record<number, RoundStats>;
 }) {
   const [totalRounds, setTotalRounds] = useState(initialTotalRounds);
+  const [draftTotalInput, setDraftTotalInput] = useState(initialTotalRounds);
   const [currentRound, setCurrentRound] = useState(initialCurrentRound);
-  const [rounds, setRounds] = useState<EventRound[]>([]);
-  const [statsByRound, setStatsByRound] = useState<Record<number, RoundStats>>({});
-  const [loading, setLoading] = useState(true);
+  const [rounds, setRounds] = useState<EventRound[]>(initialRounds ?? []);
+  const [statsByRound, setStatsByRound] = useState<Record<number, RoundStats>>(
+    initialStatsByRound ?? {}
+  );
+  const [loading, setLoading] = useState(initialRounds === undefined);
   const [updating, setUpdating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -74,18 +81,21 @@ export function EventRoundControl({
   );
 
   useEffect(() => {
+    if (initialRounds !== undefined) return;
     const timer = setTimeout(() => {
       loadRounds(initialTotalRounds, initialCurrentRound);
     }, 0);
     return () => clearTimeout(timer);
-  }, [initialCurrentRound, initialTotalRounds, loadRounds]);
+  }, [initialCurrentRound, initialRounds, initialTotalRounds, loadRounds]);
 
   const handleChangeTotalRounds = async (nextTotal: number) => {
+    const safeTotal = Math.max(1, Math.floor(Number(nextTotal) || 1));
+    if (safeTotal === totalRounds && rounds.length >= safeTotal) return;
+
     setUpdating(true);
     setError(null);
     setSuccess(null);
 
-    const safeTotal = Math.min(3, Math.max(1, nextTotal));
     const safeCurrent = Math.min(currentRound, safeTotal);
 
     const supabase = createClient();
@@ -98,7 +108,11 @@ export function EventRoundControl({
       .eq("id", eventId);
 
     if (updErr) {
-      setError(updErr.message);
+      setError(
+        updErr.message.includes("check")
+          ? `${updErr.message} (Run supabase/07_unlimited_rounds.sql in Supabase SQL Editor to allow more than 3 rounds.)`
+          : updErr.message
+      );
     } else {
       if (safeCurrent !== currentRound) {
         await Promise.all(
@@ -118,9 +132,12 @@ export function EventRoundControl({
         );
       }
       setTotalRounds(safeTotal);
+      setDraftTotalInput(safeTotal);
       setCurrentRound(safeCurrent);
       await loadRounds(safeTotal, safeCurrent);
-      setSuccess(`Updated event to ${safeTotal} ${safeTotal === 1 ? "Round" : "Rounds"}.`);
+      setSuccess(
+        `Updated event to ${safeTotal} ${safeTotal === 1 ? "Round" : "Rounds"}. Manage criteria, slots, and qualification for each round directly.`
+      );
     }
     setUpdating(false);
   };
@@ -168,7 +185,9 @@ export function EventRoundControl({
 
     setCurrentRound(targetRound);
     await loadRounds(totalRounds, targetRound);
-    setSuccess(`Round ${targetRound} is now Active! Evaluators can now see Round ${targetRound} slots.`);
+    setSuccess(
+      `Round ${targetRound} is now Active! Evaluators can now see Round ${targetRound} slots.`
+    );
     setUpdating(false);
   };
 
@@ -176,38 +195,63 @@ export function EventRoundControl({
 
   return (
     <section className="mb-8 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6 dark:border-slate-800 dark:bg-slate-900">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="max-w-2xl">
           <h2 className="flex items-center gap-2 text-lg font-bold text-slate-900 dark:text-white">
             <Layers className="h-5 w-5 text-indigo-600 dark:text-indigo-400" />
-            Event Rounds (Up to 3 Rounds)
+            Event Rounds (You Manage Rounds Yourself)
           </h2>
-          <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-            After each round finishes, go to <strong>Results</strong> to select qualified
-            teams, configure/publish the next round&apos;s criteria method, schedule slots,
-            and click <strong>Start Round</strong>.
+          <p className="mt-1 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+            Add <strong>any number of rounds</strong> and manage each round step-by-step:
+            after a round ends, open <strong>Results</strong> to select qualified teams,
+            configure &amp; publish <strong>Criteria</strong> for the next round, generate{" "}
+            <strong>Schedule</strong> slots, and click <strong>Activate Round</strong> when
+            ready.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            handleChangeTotalRounds(draftTotalInput);
+          }}
+          className="flex flex-wrap items-center gap-2"
+        >
           <label
-            htmlFor="total-rounds-select"
+            htmlFor="total-rounds-input"
             className="text-xs font-semibold uppercase text-slate-500"
           >
-            Rounds:
+            Total Rounds:
           </label>
-          <select
-            id="total-rounds-select"
+          <input
+            id="total-rounds-input"
+            type="number"
+            min={1}
+            step={1}
             disabled={updating}
-            value={totalRounds}
-            onChange={(e) => handleChangeTotalRounds(Number(e.target.value))}
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+            value={draftTotalInput}
+            onChange={(e) =>
+              setDraftTotalInput(Math.max(1, Math.floor(Number(e.target.value) || 1)))
+            }
+            className="w-20 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-center text-sm font-bold dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+          />
+          <button
+            type="submit"
+            disabled={updating || draftTotalInput === totalRounds}
+            className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >
-            <option value={1}>1 Round</option>
-            <option value={2}>2 Rounds</option>
-            <option value={3}>3 Rounds</option>
-          </select>
-        </div>
+            Apply
+          </button>
+          <button
+            type="button"
+            disabled={updating}
+            onClick={() => handleChangeTotalRounds(totalRounds + 1)}
+            className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Round {totalRounds + 1}
+          </button>
+        </form>
       </div>
 
       <div className="mt-4 space-y-2">

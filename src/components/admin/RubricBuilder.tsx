@@ -39,21 +39,48 @@ export function RubricBuilder({
   roundNumber = 1,
   activeSavedMode = "rubric",
   roundEvalCount = 0,
+  initialRoundCfg,
+  initialCriteria,
   onPublishedOrSaved,
 }: {
   eventId: string;
   roundNumber?: number;
   activeSavedMode?: "points" | "rubric";
   roundEvalCount?: number;
+  initialRoundCfg?: EventRound;
+  initialCriteria?: EvaluationCriterion[];
   onPublishedOrSaved?: () => void;
 }) {
-  const [rubricTitle, setRubricTitle] = useState("");
-  const [rubricStatus, setRubricStatus] = useState<RubricStatus>("draft");
-  const [bands, setBands] = useState<RubricBand[]>(DEFAULT_BANDS);
-  const [rows, setRows] = useState<DraftCriterionRow[]>([]);
+  const hasPrefetched = Boolean(initialRoundCfg && initialCriteria);
+
+  const [rubricTitle, setRubricTitle] = useState(
+    initialRoundCfg?.rubric_title || `Round ${roundNumber} Rubric`
+  );
+  const [rubricStatus, setRubricStatus] = useState<RubricStatus>(
+    initialRoundCfg?.scoring_mode === "rubric" &&
+      initialRoundCfg?.criteria_status === "published"
+      ? "published"
+      : "draft"
+  );
+  const [bands, setBands] = useState<RubricBand[]>(() =>
+    initialRoundCfg &&
+    Array.isArray(initialRoundCfg.rubric_bands) &&
+    initialRoundCfg.rubric_bands.length > 0
+      ? [...initialRoundCfg.rubric_bands].sort((a, b) => a.sort_order - b.sort_order)
+      : DEFAULT_BANDS
+  );
+  const [rows, setRows] = useState<DraftCriterionRow[]>(() =>
+    (initialCriteria ?? []).map((c) => ({
+      localId: c.id,
+      dbId: c.id,
+      name: c.name,
+      weight_percent: Number(c.weight_percent ?? 20),
+      band_descriptions: { ...(c.band_descriptions ?? {}) },
+    }))
+  );
   const [deletedDbIds, setDeletedDbIds] = useState<string[]>([]);
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!hasPrefetched);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -112,11 +139,12 @@ export function RubricBuilder({
   }, [eventId, roundNumber]);
 
   useEffect(() => {
+    if (hasPrefetched) return;
     const timer = setTimeout(() => {
       loadRubric();
     }, 0);
     return () => clearTimeout(timer);
-  }, [loadRubric]);
+  }, [hasPrefetched, loadRubric]);
 
   const totalWeight = useMemo(
     () =>

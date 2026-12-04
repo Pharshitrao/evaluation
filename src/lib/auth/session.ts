@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import type { UserRole } from "@/types/database";
@@ -9,74 +10,157 @@ export interface AuthSessionInfo {
   displayName: string;
 }
 
+export interface EvaluatorSessionRow {
+  id: string;
+  event_id: string;
+  name: string;
+  email: string;
+  meeting_link: string;
+}
+
+export interface EvaluatorAuthSession extends AuthSessionInfo {
+  evaluatorRows: EvaluatorSessionRow[];
+}
+
+interface VerifiedAuthSubject {
+  userId: string;
+  email: string;
+}
+
+const getVerifiedAuthSubject = cache(
+  async (): Promise<VerifiedAuthSubject | null> => {
+    const supabase = await createClient();
+
+    // Fast path: verify asymmetric JWT signature locally via cached JWK (~1ms)
+    const { data: claimsData } = await supabase.auth.getClaims();
+    const claims = claimsData?.claims as
+      | { sub?: string; email?: string }
+      | undefined;
+
+    if (claims?.sub) {
+      return {
+        userId: claims.sub,
+        email: typeof claims.email === "string" ? claims.email : "",
+      };
+    }
+
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) return null;
+    return {
+      userId: user.id,
+      email: user.email ?? "",
+    };
+  }
+);
+
 /**
- * Reads the current authenticated Supabase user and determines whether they are Admin or Evaluator.
+ * Reads the current authenticated Supabase user and determines Admin or Evaluator role in parallel.
  */
-export async function getAuthSessionInfo(): Promise<AuthSessionInfo | null> {
+export const getAuthSessionInfo = cache(
+  async (): Promise<AuthSessionInfo | null> => {
+    const authUser = await getVerifiedAuthSubject();
+    if (!authUser) return null;
+
+    const supabase = await createClient();
+    const [{ data: adminRow }, { data: evaluatorRow }] = await Promise.all([
+      supabase
+        .from("admin_users")
+        .select("name, email")
+        .eq("user_id", authUser.userId)
+        .maybeSingle(),
+      supabase
+        .from("evaluators")
+        .select("name, email")
+        .eq("user_id", authUser.userId)
+        .limit(1)
+        .maybeSingle(),
+    ]);
+
+    if (adminRow) {
+      return {
+        userId: authUser.userId,
+        email: authUser.email || adminRow.email,
+        role: "admin",
+        displayName: adminRow.name || "Admin",
+      };
+    }
+
+    if (evaluatorRow) {
+      return {
+        userId: authUser.userId,
+        email: authUser.email || evaluatorRow.email,
+        role: "evaluator",
+        displayName: evaluatorRow.name || "Evaluator",
+      };
+    }
+
+    return {
+      userId: authUser.userId,
+      email: authUser.email,
+      role: null,
+      displayName: authUser.email || "User",
+    };
+  }
+);
+
+/**
+ * Fast-path Admin verification: skips querying evaluators and deduplicates per request via React cache().
+ */
+export const requireAdmin = cache(async (): Promise<AuthSessionInfo> => {
+  const authUser = await getVerifiedAuthSubject();
+  if (!authUser) {
+    redirect("/login/admin");
+  }
+
   const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-
-  if (!user) return null;
-
   const { data: adminRow } = await supabase
     .from("admin_users")
     .select("name, email")
-    .eq("user_id", user.id)
+    .eq("user_id", authUser.userId)
     .maybeSingle();
 
-  if (adminRow) {
-    return {
-      userId: user.id,
-      email: user.email ?? adminRow.email,
-      role: "admin",
-      displayName: adminRow.name || "Admin",
-    };
-  }
-
-  const { data: evaluatorRow } = await supabase
-    .from("evaluators")
-    .select("name, email")
-    .eq("user_id", user.id)
-    .limit(1)
-    .maybeSingle();
-
-  if (evaluatorRow) {
-    return {
-      userId: user.id,
-      email: user.email ?? evaluatorRow.email,
-      role: "evaluator",
-      displayName: evaluatorRow.name || "Evaluator",
-    };
+  if (!adminRow) {
+    redirect("/login/admin");
   }
 
   return {
-    userId: user.id,
-    email: user.email ?? "",
-    role: null,
-    displayName: user.email ?? "User",
+    userId: authUser.userId,
+    email: authUser.email || adminRow.email,
+    role: "admin",
+    displayName: adminRow.name || "Admin",
   };
-}
+});
 
 /**
- * Ensures the caller is an authenticated Admin; redirects to /login/admin otherwise.
+ * Fast-path Evaluator verification: fetches evaluator rows once per request via React cache().
  */
-export async function requireAdmin(): Promise<AuthSessionInfo> {
-  const session = await getAuthSessionInfo();
-  if (!session || session.role !== "admin") {
-    redirect("/login/admin");
-  }
-  return session;
-}
+export const requireEvaluator = cache(
+  async (): Promise<EvaluatorAuthSession> => {
+    const authUser = await getVerifiedAuthSubject();
+    if (!authUser) {
+      redirect("/login/evaluator");
+    }
 
-/**
- * Ensures the caller is an authenticated Evaluator; redirects to /login/evaluator otherwise.
- */
-export async function requireEvaluator(): Promise<AuthSessionInfo> {
-  const session = await getAuthSessionInfo();
-  if (!session || session.role !== "evaluator") {
-    redirect("/login/evaluator");
+    const supabase = await createClient();
+    const { data: evaluatorRows } = await supabase
+      .from("evaluators")
+      .select("id, event_id, name, email, meeting_link")
+      .eq("user_id", authUser.userId);
+
+    const rows = (evaluatorRows ?? []) as EvaluatorSessionRow[];
+    if (rows.length === 0) {
+      redirect("/login/evaluator");
+    }
+
+    return {
+      userId: authUser.userId,
+      email: authUser.email || rows[0].email,
+      role: "evaluator",
+      displayName: rows[0].name || "Evaluator",
+      evaluatorRows: rows,
+    };
   }
-  return session;
-}
+);

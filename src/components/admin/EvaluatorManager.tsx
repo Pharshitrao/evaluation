@@ -21,9 +21,17 @@ import type { EvaluatorProfile } from "@/types/database";
 /**
  * Admin component to add, update organization & meeting links, and remove evaluators for an event.
  */
-export function EvaluatorManager({ eventId }: { eventId: string }) {
-  const [evaluators, setEvaluators] = useState<EvaluatorProfile[]>([]);
-  const [loading, setLoading] = useState(true);
+export function EvaluatorManager({
+  eventId,
+  initialEvaluators,
+}: {
+  eventId: string;
+  initialEvaluators?: EvaluatorProfile[];
+}) {
+  const [evaluators, setEvaluators] = useState<EvaluatorProfile[]>(
+    initialEvaluators ?? []
+  );
+  const [loading, setLoading] = useState(initialEvaluators === undefined);
   const [submitting, setSubmitting] = useState(false);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,6 +60,7 @@ export function EvaluatorManager({ eventId }: { eventId: string }) {
   }, [eventId]);
 
   useEffect(() => {
+    if (initialEvaluators !== undefined) return;
     let active = true;
     const supabase = createClient();
     supabase
@@ -71,7 +80,7 @@ export function EvaluatorManager({ eventId }: { eventId: string }) {
     return () => {
       active = false;
     };
-  }, [eventId]);
+  }, [eventId, initialEvaluators]);
 
   const handleCreateEvaluator = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -61,6 +61,7 @@ export function EventSubNav({ eventId, eventName }: EventSubNavProps) {
             <Link
               key={tab.href}
               href={tab.href}
+              prefetch={true}
               className={`inline-flex shrink-0 items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition sm:text-sm ${
                 active
                   ? "bg-indigo-600 text-white shadow-sm"

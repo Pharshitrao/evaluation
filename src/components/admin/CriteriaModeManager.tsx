@@ -11,60 +11,92 @@ import {
 } from "@/components/ui/StatusBanner";
 import { CriteriaEditor } from "@/components/admin/CriteriaEditor";
 import { RubricBuilder } from "@/components/admin/RubricBuilder";
-import type { EventRound, ScoringMode } from "@/types/database";
+import type { EvaluationCriterion, EventRound, ScoringMode } from "@/types/database";
 
 /**
- * Lets the Admin pick a Round (1-3), choose Simple Points vs Weighted Rubric Matrix before the round starts, and Publish.
+ * Lets the Admin pick any Round (1..totalRounds), choose Simple Points vs Weighted Rubric Matrix, and Publish.
  */
 export function CriteriaModeManager({
   eventId,
   initialRound = 1,
   totalRounds = 1,
   currentRound = 1,
+  initialRounds,
+  initialCriteriaByRound,
+  initialEvalCountsByRound,
 }: {
   eventId: string;
   initialRound?: number;
   totalRounds?: number;
   currentRound?: number;
+  initialRounds?: EventRound[];
+  initialCriteriaByRound?: Record<number, EvaluationCriterion[]>;
+  initialEvalCountsByRound?: Record<number, number>;
 }) {
+  const hasPrefetched = Boolean(
+    initialRounds && initialCriteriaByRound && initialEvalCountsByRound
+  );
+
   const [selectedRound, setSelectedRound] = useState(initialRound);
-  const [rounds, setRounds] = useState<EventRound[]>([]);
-  const [roundEvalCount, setRoundEvalCount] = useState(0);
+  const [rounds, setRounds] = useState<EventRound[]>(initialRounds ?? []);
+  const [criteriaByRound, setCriteriaByRound] = useState<
+    Record<number, EvaluationCriterion[]>
+  >(initialCriteriaByRound ?? {});
+  const [evalCountsByRound, setEvalCountsByRound] = useState<Record<number, number>>(
+    initialEvalCountsByRound ?? {}
+  );
   const [modeOverrides, setModeOverrides] = useState<Record<number, ScoringMode>>({});
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!hasPrefetched);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
-  const loadRoundsAndUsage = useCallback(
-    async (roundNum: number) => {
-      const supabase = createClient();
-      const [ensured, evalCountRes] = await Promise.all([
-        ensureRoundsAndCriteria(supabase, eventId, totalRounds, currentRound),
-        supabase
-          .from("evaluations")
-          .select("*", { count: "exact", head: true })
-          .eq("event_id", eventId)
-          .eq("round_number", roundNum),
-      ]);
+  const reloadAllRounds = useCallback(async () => {
+    const supabase = createClient();
+    const [ensured, critRes, evalsRes] = await Promise.all([
+      ensureRoundsAndCriteria(supabase, eventId, totalRounds, currentRound),
+      supabase
+        .from("evaluation_criteria")
+        .select("*")
+        .eq("event_id", eventId)
+        .order("sort_order", { ascending: true }),
+      supabase
+        .from("evaluations")
+        .select("round_number")
+        .eq("event_id", eventId),
+    ]);
 
-      setRounds(ensured);
-      setRoundEvalCount(evalCountRes.count ?? 0);
-      setLoading(false);
-    },
-    [currentRound, eventId, totalRounds]
-  );
+    const groupedCriteria: Record<number, EvaluationCriterion[]> = {};
+    for (const row of (critRes.data ?? []) as EvaluationCriterion[]) {
+      const rNum = row.round_number ?? 1;
+      if (!groupedCriteria[rNum]) groupedCriteria[rNum] = [];
+      groupedCriteria[rNum].push(row);
+    }
+
+    const countMap: Record<number, number> = {};
+    for (const evRow of evalsRes.data ?? []) {
+      const rNum = evRow.round_number ?? 1;
+      countMap[rNum] = (countMap[rNum] ?? 0) + 1;
+    }
+
+    setRounds(ensured);
+    setCriteriaByRound(groupedCriteria);
+    setEvalCountsByRound(countMap);
+    setLoading(false);
+  }, [currentRound, eventId, totalRounds]);
 
   useEffect(() => {
+    if (hasPrefetched) return;
     const timer = setTimeout(() => {
-      loadRoundsAndUsage(selectedRound);
+      reloadAllRounds();
     }, 0);
     return () => clearTimeout(timer);
-  }, [loadRoundsAndUsage, selectedRound]);
+  }, [hasPrefetched, reloadAllRounds]);
 
   const activeRoundCfg = rounds.find((r) => r.round_number === selectedRound);
   const savedMode: ScoringMode = activeRoundCfg?.scoring_mode ?? "points";
   const savedStatus = activeRoundCfg?.criteria_status ?? "draft";
   const viewingMode: ScoringMode = modeOverrides[selectedRound] ?? savedMode;
+  const roundEvalCount = evalCountsByRound[selectedRound] ?? 0;
 
   const handleSelectMode = (nextMode: ScoringMode) => {
     setError(null);
@@ -74,14 +106,14 @@ export function CriteriaModeManager({
 
   const handlePublishedMode = async (publishedMode: ScoringMode) => {
     setModeOverrides((prev) => ({ ...prev, [selectedRound]: publishedMode }));
-    await loadRoundsAndUsage(selectedRound);
+    await reloadAllRounds();
   };
 
   if (loading) return <LoadingSpinner label="Loading round criteria..." />;
 
   return (
     <div className="space-y-6">
-      {/* Round Selector Tabs (for multi-round events) */}
+      {/* Round Selector Tabs (supports any number of rounds) */}
       {totalRounds > 1 && (
         <div className="flex flex-wrap items-center gap-2">
           {rounds.map((r) => {
@@ -226,6 +258,10 @@ export function CriteriaModeManager({
           initialStatus={savedStatus}
           activeSavedMode={savedMode}
           roundEvalCount={roundEvalCount}
+          initialCriteria={criteriaByRound[selectedRound]}
+          onCriteriaChange={(next) =>
+            setCriteriaByRound((prev) => ({ ...prev, [selectedRound]: next }))
+          }
           onPublished={() => handlePublishedMode("points")}
         />
       ) : (
@@ -235,6 +271,8 @@ export function CriteriaModeManager({
           roundNumber={selectedRound}
           activeSavedMode={savedMode}
           roundEvalCount={roundEvalCount}
+          initialRoundCfg={activeRoundCfg}
+          initialCriteria={criteriaByRound[selectedRound]}
           onPublishedOrSaved={() => handlePublishedMode("rubric")}
         />
       )}

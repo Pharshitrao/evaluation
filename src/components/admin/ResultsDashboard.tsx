@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -16,39 +16,16 @@ import {
 import { createClient } from "@/lib/supabase/client";
 import { downloadCsvFile } from "@/lib/export/csv";
 import {
+  loadRoundResultsSnapshot,
+  type LeaderboardRow,
+  type RoundResultsSnapshot,
+} from "@/lib/results/buildRoundLeaderboard";
+import {
   ErrorBanner,
   LoadingSpinner,
   SuccessBanner,
 } from "@/components/ui/StatusBanner";
-import type {
-  Evaluation,
-  EvaluationCriterion,
-  EvaluationScore,
-  EvaluatorProfile,
-  EventRound,
-  RubricBand,
-  ScoringMode,
-  Slot,
-  Team,
-} from "@/types/database";
-
-interface LeaderboardRow {
-  teamId: string;
-  slotId: string | null;
-  evaluationId: string | null;
-  evaluatorId: string | null;
-  teamName: string;
-  projectTitle: string;
-  members: string;
-  email: string;
-  maxQualifiedRound: number;
-  evaluatorName: string;
-  status: "Submitted" | "Draft" | "Pending";
-  totalScore: number;
-  feedback: string;
-  criterionScores: Record<string, number>;
-  criterionBands: Record<string, string | null>;
-}
+import type { EvaluationCriterion, RubricBand, ScoringMode } from "@/types/database";
 
 /**
  * Admin Results Dashboard per round: leaderboard, team qualification to next round, Admin-only mark editor, and CSV export.
@@ -58,27 +35,37 @@ export function ResultsDashboard({
   eventName,
   initialRound = 1,
   totalRounds = 1,
+  initialSnapshot,
 }: {
   eventId: string;
   eventName: string;
   initialRound?: number;
   totalRounds?: number;
+  initialSnapshot?: RoundResultsSnapshot;
 }) {
   const [selectedRound, setSelectedRound] = useState(initialRound);
-  const [scoringMode, setScoringMode] = useState<ScoringMode>("points");
-  const [rubricBands, setRubricBands] = useState<RubricBand[]>([]);
-  const [criteria, setCriteria] = useState<EvaluationCriterion[]>([]);
-  const [rows, setRows] = useState<LeaderboardRow[]>([]);
+  const [scoringMode, setScoringMode] = useState<ScoringMode>(
+    initialSnapshot?.scoringMode ?? "points"
+  );
+  const [rubricBands, setRubricBands] = useState<RubricBand[]>(
+    initialSnapshot?.rubricBands ?? []
+  );
+  const [criteria, setCriteria] = useState<EvaluationCriterion[]>(
+    initialSnapshot?.criteria ?? []
+  );
+  const [rows, setRows] = useState<LeaderboardRow[]>(initialSnapshot?.rows ?? []);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<
     "all" | "Submitted" | "Draft" | "Pending"
   >("all");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(!initialSnapshot);
+  const [error, setError] = useState<string | null>(initialSnapshot?.error ?? null);
   const [success, setSuccess] = useState<string | null>(null);
 
   // Team Qualification selection for advancing to Round N+1
-  const [selectedTeamIds, setSelectedTeamIds] = useState<Set<string>>(new Set());
+  const [selectedTeamIds, setSelectedTeamIds] = useState<Set<string>>(
+    () => new Set(initialSnapshot?.advancedTeamIds ?? [])
+  );
   const [topNInput, setTopNInput] = useState(10);
   const [advancing, setAdvancing] = useState(false);
 
@@ -90,154 +77,50 @@ export function ResultsDashboard({
   const [editSubmitted, setEditSubmitted] = useState(true);
   const [savingEdit, setSavingEdit] = useState(false);
 
+  const skippedInitialRef = useRef(Boolean(initialSnapshot));
+  const snapshotsCacheRef = useRef<Record<number, RoundResultsSnapshot>>(
+    initialSnapshot ? { [initialSnapshot.roundNumber]: initialSnapshot } : {}
+  );
+
+  const applySnapshot = useCallback((snapshot: RoundResultsSnapshot) => {
+    setScoringMode(snapshot.scoringMode);
+    setRubricBands(snapshot.rubricBands);
+    setCriteria(snapshot.criteria);
+    setRows(snapshot.rows);
+    setSelectedTeamIds(new Set(snapshot.advancedTeamIds));
+    setLoading(false);
+  }, []);
+
   const loadResults = useCallback(
     async (roundNum: number, withSpinner = false) => {
-      if (withSpinner) setLoading(true);
+      const cached = snapshotsCacheRef.current[roundNum];
+      if (cached && !withSpinner) {
+        applySnapshot(cached);
+      } else if (withSpinner) {
+        setLoading(true);
+      }
+
       setError(null);
       const supabase = createClient();
+      const snapshot = await loadRoundResultsSnapshot(supabase, eventId, roundNum);
 
-      const [roundRes, criteriaRes, teamsRes, evalsProfRes, slotsRes, evalsRes] =
-        await Promise.all([
-          supabase
-            .from("event_rounds")
-            .select("*")
-            .eq("event_id", eventId)
-            .eq("round_number", roundNum)
-            .maybeSingle(),
-          supabase
-            .from("evaluation_criteria")
-            .select("*")
-            .eq("event_id", eventId)
-            .eq("round_number", roundNum)
-            .order("sort_order", { ascending: true }),
-          supabase.from("teams").select("*").eq("event_id", eventId),
-          supabase.from("evaluators").select("*").eq("event_id", eventId),
-          supabase
-            .from("slots")
-            .select("*")
-            .eq("event_id", eventId)
-            .eq("round_number", roundNum),
-          supabase
-            .from("evaluations")
-            .select("*")
-            .eq("event_id", eventId)
-            .eq("round_number", roundNum),
-        ]);
-
-      if (criteriaRes.error || teamsRes.error || evalsRes.error) {
-        setError(
-          criteriaRes.error?.message ||
-            teamsRes.error?.message ||
-            evalsRes.error?.message ||
-            "Could not load results."
-        );
+      if (snapshot.error) {
+        setError(snapshot.error);
         setLoading(false);
         return;
       }
 
-      const roundCfg = roundRes.data as EventRound | null;
-      const loadedMode: ScoringMode =
-        roundCfg?.scoring_mode === "rubric" ? "rubric" : "points";
-      const loadedBands =
-        roundCfg && Array.isArray(roundCfg.rubric_bands)
-          ? [...roundCfg.rubric_bands].sort((a, b) => a.sort_order - b.sort_order)
-          : [];
-
-      const loadedCriteria = (criteriaRes.data ?? []) as EvaluationCriterion[];
-      const loadedTeams = ((teamsRes.data ?? []) as Team[]).filter(
-        (t) => (t.max_qualified_round ?? 1) >= roundNum
-      );
-      const loadedEvaluators = (evalsProfRes.data ?? []) as EvaluatorProfile[];
-      const loadedSlots = (slotsRes.data ?? []) as Slot[];
-      const loadedEvaluations = (evalsRes.data ?? []) as Evaluation[];
-
-      const { data: scoreData } =
-        loadedEvaluations.length > 0
-          ? await supabase
-              .from("evaluation_scores")
-              .select(
-                "id, evaluation_id, criterion_id, score, selected_band_id, evaluations!inner(event_id, round_number)"
-              )
-              .eq("evaluations.event_id", eventId)
-              .eq("evaluations.round_number", roundNum)
-          : { data: [] };
-
-      const scoreRows = (scoreData ?? []) as unknown as EvaluationScore[];
-      const scoresByEvalId = new Map<string, Record<string, number>>();
-      const bandsByEvalId = new Map<string, Record<string, string | null>>();
-
-      for (const s of scoreRows) {
-        const current = scoresByEvalId.get(s.evaluation_id) ?? {};
-        current[s.criterion_id] = Number(s.score);
-        scoresByEvalId.set(s.evaluation_id, current);
-
-        const currentBands = bandsByEvalId.get(s.evaluation_id) ?? {};
-        currentBands[s.criterion_id] = s.selected_band_id ?? null;
-        bandsByEvalId.set(s.evaluation_id, currentBands);
-      }
-
-      const evaluatorMap = new Map(loadedEvaluators.map((e) => [e.id, e]));
-      const slotByTeamId = new Map(loadedSlots.map((s) => [s.team_id, s]));
-      const evalByTeamId = new Map(loadedEvaluations.map((ev) => [ev.team_id, ev]));
-
-      const combined: LeaderboardRow[] = loadedTeams.map((team) => {
-        const slot = slotByTeamId.get(team.id);
-        const evaluation = evalByTeamId.get(team.id);
-        const evaluator =
-          (evaluation && evaluatorMap.get(evaluation.evaluator_id)) ||
-          (slot && evaluatorMap.get(slot.evaluator_id));
-
-        const status: LeaderboardRow["status"] = evaluation
-          ? evaluation.is_submitted
-            ? "Submitted"
-            : "Draft"
-          : "Pending";
-
-        return {
-          teamId: team.id,
-          slotId: slot?.id ?? null,
-          evaluationId: evaluation?.id ?? null,
-          evaluatorId: evaluation?.evaluator_id ?? slot?.evaluator_id ?? null,
-          teamName: team.team_name,
-          projectTitle: team.project_title,
-          members: team.members,
-          email: team.email,
-          maxQualifiedRound: team.max_qualified_round ?? 1,
-          evaluatorName: evaluator?.name ?? "Unassigned",
-          status,
-          totalScore: evaluation ? Number(evaluation.total_score) : 0,
-          feedback: evaluation?.feedback ?? "",
-          criterionScores: evaluation
-            ? scoresByEvalId.get(evaluation.id) ?? {}
-            : {},
-          criterionBands: evaluation
-            ? bandsByEvalId.get(evaluation.id) ?? {}
-            : {},
-        };
-      });
-
-      combined.sort(
-        (a, b) => b.totalScore - a.totalScore || a.teamName.localeCompare(b.teamName)
-      );
-
-      // Pre-select teams already qualified for roundNum + 1
-      const alreadyAdvanced = new Set(
-        combined
-          .filter((r) => r.maxQualifiedRound >= roundNum + 1)
-          .map((r) => r.teamId)
-      );
-
-      setScoringMode(loadedMode);
-      setRubricBands(loadedBands);
-      setCriteria(loadedCriteria);
-      setRows(combined);
-      setSelectedTeamIds(alreadyAdvanced);
-      setLoading(false);
+      snapshotsCacheRef.current[roundNum] = snapshot;
+      applySnapshot(snapshot);
     },
-    [eventId]
+    [applySnapshot, eventId]
   );
 
   useEffect(() => {
+    if (skippedInitialRef.current) {
+      skippedInitialRef.current = false;
+      return;
+    }
     const timer = setTimeout(() => {
       loadResults(selectedRound, false);
     }, 0);

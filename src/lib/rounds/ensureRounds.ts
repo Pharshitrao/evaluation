@@ -10,65 +10,112 @@ const DEFAULT_CRITERIA_TEMPLATES = [
 ];
 
 /**
- * Ensures `event_rounds` rows and default criteria exist for rounds 1..totalRounds.
+ * Ensures `event_rounds` rows and default criteria exist for rounds 1..totalRounds using batch queries.
  */
 export async function ensureRoundsAndCriteria(
   supabase: SupabaseClient,
   eventId: string,
   totalRounds: number,
-  currentRound = 1
+  currentRound = 1,
+  prefetched?: {
+    rounds?: EventRound[];
+    criteriaRounds?: number[];
+  }
 ): Promise<EventRound[]> {
-  const safeTotal = Math.min(3, Math.max(1, totalRounds || 1));
+  const safeTotal = Math.max(1, Math.floor(totalRounds || 1));
 
-  const { data: existingRounds } = await supabase
-    .from("event_rounds")
-    .select("*")
-    .eq("event_id", eventId)
-    .order("round_number", { ascending: true });
+  let existingRounds: EventRound[];
+  let existingCriteriaRounds: Set<number>;
 
-  const existingSet = new Set(
-    (existingRounds ?? []).map((r: EventRound) => r.round_number)
-  );
+  if (prefetched?.rounds && prefetched?.criteriaRounds) {
+    existingRounds = prefetched.rounds;
+    existingCriteriaRounds = new Set(prefetched.criteriaRounds);
+  } else {
+    const [roundsRes, critRes] = await Promise.all([
+      supabase
+        .from("event_rounds")
+        .select("*")
+        .eq("event_id", eventId)
+        .order("round_number", { ascending: true }),
+      supabase
+        .from("evaluation_criteria")
+        .select("round_number")
+        .eq("event_id", eventId),
+    ]);
+
+    existingRounds = (roundsRes.data ?? []) as EventRound[];
+    existingCriteriaRounds = new Set(
+      (critRes.data ?? []).map((row) => row.round_number ?? 1)
+    );
+  }
+
+  const existingRoundNumbers = new Set(existingRounds.map((r) => r.round_number));
+  const missingRounds: Array<{
+    event_id: string;
+    round_number: number;
+    name: string;
+    scoring_mode: "points";
+    criteria_status: "draft";
+    status: "upcoming" | "active" | "completed";
+  }> = [];
+
+  const missingCriteriaRows: Array<{
+    event_id: string;
+    round_number: number;
+    name: string;
+    max_score: number;
+    weight_percent: number;
+    sort_order: number;
+  }> = [];
 
   for (let r = 1; r <= safeTotal; r += 1) {
-    if (!existingSet.has(r)) {
-      await supabase.from("event_rounds").upsert(
-        {
-          event_id: eventId,
-          round_number: r,
-          name: `Round ${r}`,
-          scoring_mode: "points",
-          criteria_status: "draft",
-          status:
-            r < currentRound
-              ? "completed"
-              : r === currentRound
-              ? "active"
-              : "upcoming",
-        },
-        { onConflict: "event_id,round_number" }
-      );
+    if (!existingRoundNumbers.has(r)) {
+      missingRounds.push({
+        event_id: eventId,
+        round_number: r,
+        name: `Round ${r}`,
+        scoring_mode: "points",
+        criteria_status: "draft",
+        status:
+          r < currentRound
+            ? "completed"
+            : r === currentRound
+            ? "active"
+            : "upcoming",
+      });
     }
 
-    const { count: critCount } = await supabase
-      .from("evaluation_criteria")
-      .select("*", { count: "exact", head: true })
-      .eq("event_id", eventId)
-      .eq("round_number", r);
-
-    if ((critCount ?? 0) === 0) {
-      await supabase.from("evaluation_criteria").insert(
-        DEFAULT_CRITERIA_TEMPLATES.map((t) => ({
+    if (!existingCriteriaRounds.has(r)) {
+      for (const tmpl of DEFAULT_CRITERIA_TEMPLATES) {
+        missingCriteriaRows.push({
           event_id: eventId,
           round_number: r,
-          name: t.name,
-          max_score: t.max_score,
-          weight_percent: t.weight_percent,
-          sort_order: t.sort_order,
-        }))
-      );
+          name: tmpl.name,
+          max_score: tmpl.max_score,
+          weight_percent: tmpl.weight_percent,
+          sort_order: tmpl.sort_order,
+        });
+      }
     }
   }
+
+  // Fast exit: all rounds & criteria already exist, skip any writes or re-fetch
+  if (missingRounds.length === 0 && missingCriteriaRows.length === 0) {
+    return existingRounds
+      .filter((r) => r.round_number <= safeTotal)
+      .sort((a, b) => a.round_number - b.round_number);
+  }
+
+  await Promise.all([
+    missingRounds.length > 0
+      ? supabase
+          .from("event_rounds")
+          .upsert(missingRounds, { onConflict: "event_id,round_number" })
+      : Promise.resolve(),
+    missingCriteriaRows.length > 0
+      ? supabase.from("evaluation_criteria").insert(missingCriteriaRows)
+      : Promise.resolve(),
+  ]);
 
   const { data: finalRounds } = await supabase
     .from("event_rounds")

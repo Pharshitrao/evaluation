@@ -2,7 +2,8 @@ import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
 
 /**
- * Refreshes Supabase Auth session cookies and protects /admin and /evaluator routes.
+ * Refreshes expiring Supabase sessions and protects /admin and /evaluator routes.
+ * Uses local ES256 JWK verification via getClaims() (~1ms) when token is fresh to avoid slow Auth round-trips.
  */
 export async function proxy(request: NextRequest) {
   let response = NextResponse.next({
@@ -39,17 +40,37 @@ export async function proxy(request: NextRequest) {
     },
   });
 
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  let authenticated = false;
+
+  const { data: claimsData } = await supabase.auth.getClaims();
+  const claims = claimsData?.claims as { sub?: string; exp?: number } | undefined;
+
+  if (claims?.sub) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const secondsLeft = (claims.exp ?? 0) - nowSec;
+    if (secondsLeft > 120) {
+      authenticated = true;
+    } else {
+      // Refresh soon-to-expire token cleanly
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      authenticated = Boolean(user);
+    }
+  } else {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    authenticated = Boolean(user);
+  }
 
   const { pathname } = request.nextUrl;
 
-  if (pathname.startsWith("/admin") && !user) {
+  if (pathname.startsWith("/admin") && !authenticated) {
     return NextResponse.redirect(new URL("/login/admin", request.url));
   }
 
-  if (pathname.startsWith("/evaluator") && !user) {
+  if (pathname.startsWith("/evaluator") && !authenticated) {
     return NextResponse.redirect(new URL("/login/evaluator", request.url));
   }
 
@@ -57,5 +78,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/admin/:path*", "/evaluator/:path*", "/login/:path*"],
+  matcher: ["/admin/:path*", "/evaluator/:path*"],
 };

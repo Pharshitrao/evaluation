@@ -24,38 +24,51 @@ export function Navbar() {
     const supabase = createClient();
 
     async function loadUser() {
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
+      const { data: claimsData } = await supabase.auth.getClaims();
+      const claims = claimsData?.claims as
+        | { sub?: string; email?: string }
+        | undefined;
 
-      if (!active) return;
-      if (!user) {
-        setNavUser(null);
-        return;
+      let userId = claims?.sub ?? "";
+      let userEmail = typeof claims?.email === "string" ? claims.email : "";
+
+      if (!userId) {
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (!active) return;
+        if (!user) {
+          setNavUser(null);
+          return;
+        }
+        userId = user.id;
+        userEmail = user.email ?? "";
       }
 
-      const { data: adminRow } = await supabase
-        .from("admin_users")
-        .select("user_id")
-        .eq("user_id", user.id)
-        .maybeSingle();
+      if (!active) return;
+
+      const [{ data: adminRow }, { data: evalRow }] = await Promise.all([
+        supabase
+          .from("admin_users")
+          .select("user_id")
+          .eq("user_id", userId)
+          .maybeSingle(),
+        supabase
+          .from("evaluators")
+          .select("id")
+          .eq("user_id", userId)
+          .limit(1)
+          .maybeSingle(),
+      ]);
 
       if (!active) return;
       if (adminRow) {
-        setNavUser({ email: user.email ?? "Admin", role: "admin" });
+        setNavUser({ email: userEmail || "Admin", role: "admin" });
         return;
       }
 
-      const { data: evalRow } = await supabase
-        .from("evaluators")
-        .select("id")
-        .eq("user_id", user.id)
-        .limit(1)
-        .maybeSingle();
-
-      if (!active) return;
       setNavUser({
-        email: user.email ?? "Evaluator",
+        email: userEmail || "Evaluator",
         role: evalRow ? "evaluator" : null,
       });
     }

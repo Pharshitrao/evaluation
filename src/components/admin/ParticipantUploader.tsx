@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import * as XLSX from "xlsx";
 import {
   Check,
   Edit3,
@@ -121,20 +120,26 @@ function renderCellValue(val: string) {
 export function ParticipantUploader({
   eventId,
   initialConflictField = "",
+  initialTeams,
 }: {
   eventId: string;
   initialConflictField?: string;
+  initialTeams?: Team[];
 }) {
-  const [teams, setTeams] = useState<Team[]>([]);
+  const [teams, setTeams] = useState<Team[]>(initialTeams ?? []);
   const [previewRows, setPreviewRows] = useState<ParsedTeamRow[]>([]);
   const [fileName, setFileName] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialTeams === undefined);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
 
   const [savedConflictField, setSavedConflictField] = useState(initialConflictField);
-  const [draftConflictField, setDraftConflictField] = useState(initialConflictField);
+  const [draftConflictField, setDraftConflictField] = useState(
+    () =>
+      initialConflictField ||
+      (initialTeams ? detectSuggestedCompareField(initialTeams) : "")
+  );
   const [editingCompareField, setEditingCompareField] = useState(!initialConflictField);
   const [savingCompareField, setSavingCompareField] = useState(false);
 
@@ -174,6 +179,7 @@ export function ParticipantUploader({
   }, [eventId]);
 
   useEffect(() => {
+    if (initialTeams !== undefined) return;
     let active = true;
     const supabase = createClient();
     supabase
@@ -200,7 +206,7 @@ export function ParticipantUploader({
     return () => {
       active = false;
     };
-  }, [eventId, initialConflictField]);
+  }, [eventId, initialConflictField, initialTeams]);
 
   const availableCompareFields = useMemo(
     () => getAvailableTeamCompareFields(teams),
@@ -234,7 +240,7 @@ export function ParticipantUploader({
     setSuccess(null);
 
     try {
-      const buffer = await file.arrayBuffer();
+      const [XLSX, buffer] = await Promise.all([import("xlsx"), file.arrayBuffer()]);
       const workbook = XLSX.read(buffer, { type: "array" });
       const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
       const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet, {

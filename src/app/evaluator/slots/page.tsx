@@ -9,19 +9,14 @@ export default async function EvaluatorSlotsPage() {
   const session = await requireEvaluator();
   const supabase = await createClient();
 
-  const { data: evaluatorRows } = await supabase
-    .from("evaluators")
-    .select("id, event_id, name, meeting_link")
-    .eq("user_id", session.userId);
-
-  const evaluatorMap = new Map(
-    (evaluatorRows ?? []).map((e) => [e.id, e])
-  );
-  const evaluatorIds = (evaluatorRows ?? []).map((e) => e.id);
+  const evaluatorRows = session.evaluatorRows;
+  const evaluatorMap = new Map(evaluatorRows.map((e) => [e.id, e]));
+  const evaluatorIds = evaluatorRows.map((e) => e.id);
+  const eventIds = Array.from(new Set(evaluatorRows.map((e) => e.event_id)));
 
   let items: EvaluatorSlotItem[] = [];
 
-  if (evaluatorIds.length > 0) {
+  if (evaluatorIds.length > 0 && eventIds.length > 0) {
     const [slotsRes, eventsRes, teamsRes, evalsRes] = await Promise.all([
       supabase
         .from("slots")
@@ -32,8 +27,14 @@ export default async function EvaluatorSlotsPage() {
         .order("round_number", { ascending: false })
         .order("slot_date", { ascending: true })
         .order("start_time", { ascending: true }),
-      supabase.from("events").select("id, name, current_round"),
-      supabase.from("teams").select("id, team_name, project_title"),
+      supabase
+        .from("events")
+        .select("id, name, current_round")
+        .in("id", eventIds),
+      supabase
+        .from("teams")
+        .select("id, team_name, project_title")
+        .in("event_id", eventIds),
       supabase
         .from("evaluations")
         .select("slot_id, total_score, is_submitted")

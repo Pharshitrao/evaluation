@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, Plus, Save, Send, Trash2 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -19,6 +19,8 @@ export function CriteriaEditor({
   initialStatus = "draft",
   activeSavedMode = "points",
   roundEvalCount = 0,
+  initialCriteria,
+  onCriteriaChange,
   onPublished,
 }: {
   eventId: string;
@@ -26,15 +28,19 @@ export function CriteriaEditor({
   initialStatus?: RubricStatus;
   activeSavedMode?: "points" | "rubric";
   roundEvalCount?: number;
+  initialCriteria?: EvaluationCriterion[];
+  onCriteriaChange?: (next: EvaluationCriterion[]) => void;
   onPublished?: () => void;
 }) {
   const isPointsPublished =
     initialStatus === "published" && activeSavedMode === "points";
-  const [criteria, setCriteria] = useState<EvaluationCriterion[]>([]);
+  const [criteria, setCriteria] = useState<EvaluationCriterion[]>(
+    initialCriteria ?? []
+  );
   const [criteriaStatus, setCriteriaStatus] = useState<RubricStatus>(
     isPointsPublished ? "published" : "draft"
   );
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(initialCriteria === undefined);
   const [savingId, setSavingId] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -44,24 +50,8 @@ export function CriteriaEditor({
   const [newName, setNewName] = useState("");
   const [newMaxScore, setNewMaxScore] = useState(10);
 
-  const loadCriteria = useCallback(async () => {
-    const supabase = createClient();
-    const { data, error: fetchErr } = await supabase
-      .from("evaluation_criteria")
-      .select("*")
-      .eq("event_id", eventId)
-      .eq("round_number", roundNumber)
-      .order("sort_order", { ascending: true });
-
-    if (fetchErr) {
-      setError(fetchErr.message);
-    } else {
-      setCriteria((data ?? []) as EvaluationCriterion[]);
-    }
-    setLoading(false);
-  }, [eventId, roundNumber]);
-
   useEffect(() => {
+    if (initialCriteria !== undefined) return;
     let active = true;
     const supabase = createClient();
     supabase
@@ -82,7 +72,7 @@ export function CriteriaEditor({
     return () => {
       active = false;
     };
-  }, [eventId, roundNumber]);
+  }, [eventId, initialCriteria, roundNumber]);
 
   const handleAddCriterion = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -95,21 +85,27 @@ export function CriteriaEditor({
     const clampedMax = Math.min(10, Math.max(1, Number(newMaxScore) || 10));
 
     const supabase = createClient();
-    const { error: insertErr } = await supabase.from("evaluation_criteria").insert({
-      event_id: eventId,
-      round_number: roundNumber,
-      name: newName.trim(),
-      max_score: clampedMax,
-      sort_order: maxOrder + 1,
-    });
+    const { data: inserted, error: insertErr } = await supabase
+      .from("evaluation_criteria")
+      .insert({
+        event_id: eventId,
+        round_number: roundNumber,
+        name: newName.trim(),
+        max_score: clampedMax,
+        sort_order: maxOrder + 1,
+      })
+      .select("*")
+      .single();
 
-    if (insertErr) {
-      setError(insertErr.message);
+    if (insertErr || !inserted) {
+      setError(insertErr?.message ?? "Could not add criterion.");
     } else {
+      const nextList = [...criteria, inserted as EvaluationCriterion];
+      setCriteria(nextList);
+      onCriteriaChange?.(nextList);
       setNewName("");
       setNewMaxScore(10);
       setSuccess("Criterion added! Click Publish Criteria when ready.");
-      await loadCriteria();
     }
     setAdding(false);
   };
@@ -120,17 +116,23 @@ export function CriteriaEditor({
     setSuccess(null);
 
     const supabase = createClient();
+    const cleanMax = Math.min(10, Math.max(1, Number(item.max_score) || 10));
     const { error: updateErr } = await supabase
       .from("evaluation_criteria")
       .update({
         name: item.name.trim(),
-        max_score: Math.min(10, Math.max(1, Number(item.max_score) || 10)),
+        max_score: cleanMax,
       })
       .eq("id", item.id);
 
     if (updateErr) {
       setError(updateErr.message);
     } else {
+      onCriteriaChange?.(
+        criteria.map((c) =>
+          c.id === item.id ? { ...c, name: item.name.trim(), max_score: cleanMax } : c
+        )
+      );
       setSuccess(`Saved "${item.name}".`);
     }
     setSavingId(null);
@@ -156,8 +158,10 @@ export function CriteriaEditor({
     if (delErr) {
       setError(delErr.message);
     } else {
+      const nextList = criteria.filter((c) => c.id !== item.id);
+      setCriteria(nextList);
+      onCriteriaChange?.(nextList);
       setSuccess(`Removed "${item.name}".`);
-      await loadCriteria();
     }
   };
 
@@ -171,6 +175,7 @@ export function CriteriaEditor({
 
     const updated = copy.map((c, idx) => ({ ...c, sort_order: idx + 1 }));
     setCriteria(updated);
+    onCriteriaChange?.(updated);
 
     const supabase = createClient();
     await Promise.all(

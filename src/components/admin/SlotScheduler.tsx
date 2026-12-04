@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import * as XLSX from "xlsx";
 import {
   AlertTriangle,
   CalendarClock,
@@ -39,25 +38,45 @@ export function SlotScheduler({
   eventId,
   initialRound = 1,
   totalRounds = 1,
+  initialEvent,
+  initialTeams,
+  initialEvaluators,
+  initialSlots,
 }: {
   eventId: string;
   initialRound?: number;
   totalRounds?: number;
+  initialEvent?: HackathonEvent;
+  initialTeams?: Team[];
+  initialEvaluators?: EvaluatorProfile[];
+  initialSlots?: Slot[];
 }) {
+  const hasPrefetched = Boolean(
+    initialEvent && initialTeams && initialEvaluators && initialSlots
+  );
+
   const [selectedRound, setSelectedRound] = useState(initialRound);
-  const [event, setEvent] = useState<HackathonEvent | null>(null);
-  const [allTeams, setAllTeams] = useState<Team[]>([]);
-  const [evaluators, setEvaluators] = useState<EvaluatorProfile[]>([]);
-  const [allSavedSlots, setAllSavedSlots] = useState<Slot[]>([]);
+  const [event, setEvent] = useState<HackathonEvent | null>(initialEvent ?? null);
+  const [allTeams, setAllTeams] = useState<Team[]>(initialTeams ?? []);
+  const [evaluators, setEvaluators] = useState<EvaluatorProfile[]>(
+    initialEvaluators ?? []
+  );
+  const [allSavedSlots, setAllSavedSlots] = useState<Slot[]>(initialSlots ?? []);
   const [draftSlots, setDraftSlots] = useState<DraftSlot[]>([]);
 
-  const [slotDate, setSlotDate] = useState(new Date().toISOString().slice(0, 10));
-  const [startTime, setStartTime] = useState("10:00");
-  const [minutesPerTeam, setMinutesPerTeam] = useState(10);
-  const [gapMinutes, setGapMinutes] = useState(2);
+  const [slotDate, setSlotDate] = useState(
+    initialEvent?.event_date || new Date().toISOString().slice(0, 10)
+  );
+  const [startTime, setStartTime] = useState(
+    initialEvent?.start_time ? initialEvent.start_time.slice(0, 5) : "10:00"
+  );
+  const [minutesPerTeam, setMinutesPerTeam] = useState(
+    initialEvent?.minutes_per_team ?? 10
+  );
+  const [gapMinutes, setGapMinutes] = useState(initialEvent?.gap_minutes ?? 2);
   const [avoidConflicts, setAvoidConflicts] = useState(true);
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!hasPrefetched);
   const [saving, setSaving] = useState(false);
   const [updatingSlotId, setUpdatingSlotId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -104,11 +123,12 @@ export function SlotScheduler({
   }, [eventId]);
 
   useEffect(() => {
+    if (hasPrefetched) return;
     const timer = setTimeout(() => {
       loadData();
     }, 0);
     return () => clearTimeout(timer);
-  }, [loadData]);
+  }, [hasPrefetched, loadData]);
 
   const qualifiedTeams = useMemo(
     () => allTeams.filter((t) => (t.max_qualified_round ?? 1) >= selectedRound),
@@ -149,7 +169,7 @@ export function SlotScheduler({
   );
 
   const exportScheduleRows = useCallback(
-    (
+    async (
       source: Array<{
         team_id: string;
         evaluator_id: string;
@@ -216,6 +236,7 @@ export function SlotScheduler({
           rows
         );
       } else {
+        const XLSX = await import("xlsx");
         const sheet = XLSX.utils.aoa_to_sheet([headers, ...rows]);
         const wb = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(wb, sheet, `Round ${selectedRound}`);

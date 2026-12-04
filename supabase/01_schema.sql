@@ -21,8 +21,8 @@ create table if not exists public.events (
   minutes_per_team integer not null default 10 check (minutes_per_team between 1 and 180),
   gap_minutes integer not null default 2 check (gap_minutes between 0 and 60),
   status text not null default 'active' check (status in ('active', 'archived')),
-  total_rounds integer not null default 1 check (total_rounds between 1 and 3),
-  current_round integer not null default 1 check (current_round between 1 and 3),
+  total_rounds integer not null default 1 check (total_rounds >= 1),
+  current_round integer not null default 1 check (current_round >= 1),
   conflict_field_key text not null default '',
   scoring_mode text not null default 'points' check (scoring_mode in ('points', 'rubric')),
   rubric_title text not null default '',
@@ -72,7 +72,7 @@ for each row execute function public.enforce_max_active_events();
 create table if not exists public.event_rounds (
   id uuid primary key default gen_random_uuid(),
   event_id uuid not null references public.events(id) on delete cascade,
-  round_number integer not null check (round_number between 1 and 3),
+  round_number integer not null check (round_number >= 1),
   name text not null default 'Round 1',
   scoring_mode text not null default 'points' check (scoring_mode in ('points', 'rubric')),
   criteria_status text not null default 'draft' check (criteria_status in ('draft', 'published')),
@@ -92,7 +92,7 @@ create table if not exists public.event_rounds (
 create table if not exists public.evaluation_criteria (
   id uuid primary key default gen_random_uuid(),
   event_id uuid not null references public.events(id) on delete cascade,
-  round_number integer not null default 1 check (round_number between 1 and 3),
+  round_number integer not null default 1 check (round_number >= 1),
   name text not null,
   max_score numeric(4,2) not null default 10 check (max_score > 0 and max_score <= 10),
   weight_percent numeric(5,2) not null default 20 check (weight_percent >= 0 and weight_percent <= 100),
@@ -109,21 +109,37 @@ security definer
 set search_path = public
 as $$
 declare
-  r integer;
+  n_rounds integer := greatest(1, coalesce(new.total_rounds, 1));
 begin
-  for r in 1..coalesce(new.total_rounds, 1) loop
-    insert into public.event_rounds (event_id, round_number, name, scoring_mode, criteria_status, status)
-    values (new.id, r, 'Round ' || r, 'points', 'draft', case when r = 1 then 'active' else 'upcoming' end)
-    on conflict (event_id, round_number) do nothing;
+  insert into public.event_rounds (event_id, round_number, name, scoring_mode, criteria_status, status)
+  select
+    new.id,
+    r,
+    'Round ' || r,
+    'points',
+    'draft',
+    case when r = 1 then 'active' else 'upcoming' end
+  from generate_series(1, n_rounds) as r
+  on conflict (event_id, round_number) do nothing;
 
-    insert into public.evaluation_criteria (event_id, round_number, name, max_score, weight_percent, sort_order)
+  insert into public.evaluation_criteria (event_id, round_number, name, max_score, weight_percent, sort_order)
+  select
+    new.id,
+    r,
+    tmpl.name,
+    10,
+    20,
+    tmpl.sort_order
+  from generate_series(1, n_rounds) as r
+  cross join (
     values
-      (new.id, r, 'Innovation', 10, 20, 1),
-      (new.id, r, 'Technical Depth', 10, 20, 2),
-      (new.id, r, 'Design/UX', 10, 20, 3),
-      (new.id, r, 'Impact', 10, 20, 4),
-      (new.id, r, 'Presentation', 10, 20, 5);
-  end loop;
+      ('Innovation', 1),
+      ('Technical Depth', 2),
+      ('Design/UX', 3),
+      ('Impact', 4),
+      ('Presentation', 5)
+  ) as tmpl(name, sort_order);
+
   return new;
 end;
 $$;
@@ -142,7 +158,7 @@ create table if not exists public.teams (
   members text not null default '',
   email text not null default '',
   extra_details jsonb not null default '{}'::jsonb,
-  max_qualified_round integer not null default 1 check (max_qualified_round between 1 and 3),
+  max_qualified_round integer not null default 1 check (max_qualified_round >= 1),
   created_at timestamptz not null default now()
 );
 
@@ -164,7 +180,7 @@ create table if not exists public.evaluators (
 create table if not exists public.slots (
   id uuid primary key default gen_random_uuid(),
   event_id uuid not null references public.events(id) on delete cascade,
-  round_number integer not null default 1 check (round_number between 1 and 3),
+  round_number integer not null default 1 check (round_number >= 1),
   team_id uuid not null references public.teams(id) on delete cascade,
   evaluator_id uuid not null references public.evaluators(id) on delete cascade,
   slot_date date not null,
@@ -180,7 +196,7 @@ create table if not exists public.evaluations (
   id uuid primary key default gen_random_uuid(),
   slot_id uuid not null unique references public.slots(id) on delete cascade,
   event_id uuid not null references public.events(id) on delete cascade,
-  round_number integer not null default 1 check (round_number between 1 and 3),
+  round_number integer not null default 1 check (round_number >= 1),
   team_id uuid not null references public.teams(id) on delete cascade,
   evaluator_id uuid not null references public.evaluators(id) on delete cascade,
   feedback text not null default '',
@@ -250,5 +266,8 @@ create index if not exists idx_teams_event on public.teams(event_id);
 create index if not exists idx_evaluators_event on public.evaluators(event_id);
 create index if not exists idx_evaluators_user on public.evaluators(user_id);
 create index if not exists idx_slots_event on public.slots(event_id, evaluator_id, sort_order);
+create index if not exists idx_slots_evaluator_round on public.slots(evaluator_id, round_number, slot_date, start_time);
 create index if not exists idx_evaluations_event on public.evaluations(event_id);
+create index if not exists idx_evaluations_evaluator on public.evaluations(evaluator_id);
 create index if not exists idx_eval_scores_eval on public.evaluation_scores(evaluation_id);
+create index if not exists idx_teams_event_qual on public.teams(event_id, max_qualified_round);
