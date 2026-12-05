@@ -11,11 +11,24 @@ import type {
   Team,
 } from "@/types/database";
 
+export interface JudgeEvaluationEntry {
+  slotId: string;
+  evaluatorId: string;
+  evaluatorName: string;
+  evaluationId: string | null;
+  totalScore: number;
+  feedback: string;
+  isSubmitted: boolean;
+  criterionScores: Record<string, number>;
+  criterionBands: Record<string, string | null>;
+}
+
 export interface LeaderboardRow {
   teamId: string;
   slotId: string | null;
   evaluationId: string | null;
   evaluatorId: string | null;
+  evaluatorIds: string[];
   teamName: string;
   projectTitle: string;
   members: string;
@@ -27,6 +40,7 @@ export interface LeaderboardRow {
   feedback: string;
   criterionScores: Record<string, number>;
   criterionBands: Record<string, string | null>;
+  judgeEntries: JudgeEvaluationEntry[];
 }
 
 export interface RoundResultsSnapshot {
@@ -34,13 +48,14 @@ export interface RoundResultsSnapshot {
   scoringMode: ScoringMode;
   rubricBands: RubricBand[];
   criteria: EvaluationCriterion[];
+  evaluatorsList: Array<{ id: string; name: string }>;
   rows: LeaderboardRow[];
   advancedTeamIds: string[];
   error: string | null;
 }
 
 /**
- * Loads and assembles leaderboard rows, criteria, and rubric metadata for a single round in one parallel batch.
+ * Loads and assembles leaderboard rows (supporting both single-judge and averaged multi-judge panels), criteria, and rubric metadata in one parallel batch.
  */
 export async function loadRoundResultsSnapshot(
   supabase: SupabaseClient,
@@ -62,7 +77,11 @@ export async function loadRoundResultsSnapshot(
         .eq("round_number", roundNum)
         .order("sort_order", { ascending: true }),
       supabase.from("teams").select("*").eq("event_id", eventId),
-      supabase.from("evaluators").select("*").eq("event_id", eventId),
+      supabase
+        .from("evaluators")
+        .select("*")
+        .eq("event_id", eventId)
+        .order("created_at", { ascending: true }),
       supabase
         .from("slots")
         .select("*")
@@ -88,6 +107,7 @@ export async function loadRoundResultsSnapshot(
       scoringMode: "points",
       rubricBands: [],
       criteria: [],
+      evaluatorsList: [],
       rows: [],
       advancedTeamIds: [],
       error:
@@ -129,42 +149,138 @@ export async function loadRoundResultsSnapshot(
   }
 
   const evaluatorMap = new Map(loadedEvaluators.map((e) => [e.id, e]));
-  const slotByTeamId = new Map(loadedSlots.map((s) => [s.team_id, s]));
-  const evalByTeamId = new Map(loadedEvaluations.map((ev) => [ev.team_id, ev]));
+  const slotsByTeamId = new Map<string, Slot[]>();
+  for (const s of loadedSlots) {
+    const list = slotsByTeamId.get(s.team_id) ?? [];
+    list.push(s);
+    slotsByTeamId.set(s.team_id, list);
+  }
+
+  const evalBySlotId = new Map<string, Evaluation>();
+  const evalsByTeamId = new Map<string, Evaluation[]>();
+  for (const ev of loadedEvaluations) {
+    evalBySlotId.set(ev.slot_id, ev);
+    const list = evalsByTeamId.get(ev.team_id) ?? [];
+    list.push(ev);
+    evalsByTeamId.set(ev.team_id, list);
+  }
 
   const combined: LeaderboardRow[] = loadedTeams.map((team) => {
-    const slot = slotByTeamId.get(team.id);
-    const evaluation = evalByTeamId.get(team.id);
-    const evaluator =
-      (evaluation && evaluatorMap.get(evaluation.evaluator_id)) ||
-      (slot && evaluatorMap.get(slot.evaluator_id));
+    const teamSlots = slotsByTeamId.get(team.id) ?? [];
+    const teamEvals = evalsByTeamId.get(team.id) ?? [];
 
-    const status: LeaderboardRow["status"] = evaluation
-      ? evaluation.is_submitted
-        ? "Submitted"
-        : "Draft"
-      : "Pending";
+    const judgeEntries: JudgeEvaluationEntry[] = [];
+    const seenEvalIds = new Set<string>();
+
+    for (const slot of teamSlots) {
+      const ev = evalBySlotId.get(slot.id);
+      if (ev) seenEvalIds.add(ev.id);
+      const evalProfile =
+        (ev && evaluatorMap.get(ev.evaluator_id)) ||
+        evaluatorMap.get(slot.evaluator_id);
+      judgeEntries.push({
+        slotId: slot.id,
+        evaluatorId: ev?.evaluator_id ?? slot.evaluator_id,
+        evaluatorName: evalProfile?.name ?? "Evaluator",
+        evaluationId: ev?.id ?? null,
+        totalScore: ev ? Number(ev.total_score) : 0,
+        feedback: ev?.feedback ?? "",
+        isSubmitted: ev?.is_submitted ?? false,
+        criterionScores: ev ? scoresByEvalId.get(ev.id) ?? {} : {},
+        criterionBands: ev ? bandsByEvalId.get(ev.id) ?? {} : {},
+      });
+    }
+
+    // Fallback for any evaluation whose slot wasn't matched
+    for (const ev of teamEvals) {
+      if (seenEvalIds.has(ev.id)) continue;
+      const evalProfile = evaluatorMap.get(ev.evaluator_id);
+      judgeEntries.push({
+        slotId: ev.slot_id,
+        evaluatorId: ev.evaluator_id,
+        evaluatorName: evalProfile?.name ?? "Evaluator",
+        evaluationId: ev.id,
+        totalScore: Number(ev.total_score),
+        feedback: ev.feedback ?? "",
+        isSubmitted: ev.is_submitted,
+        criterionScores: scoresByEvalId.get(ev.id) ?? {},
+        criterionBands: bandsByEvalId.get(ev.id) ?? {},
+      });
+    }
+
+    const firstEntry = judgeEntries[0];
+    const startedEntries = judgeEntries.filter((e) => e.evaluationId !== null);
+    const submittedEntries = judgeEntries.filter((e) => e.isSubmitted);
+
+    let status: LeaderboardRow["status"] = "Pending";
+    if (judgeEntries.length > 0 && submittedEntries.length === judgeEntries.length) {
+      status = "Submitted";
+    } else if (startedEntries.length > 0) {
+      status = "Draft";
+    }
+
+    // Single judge stays exact; multi-judge averages across judges with started/submitted evaluations
+    const avgTotalScore =
+      startedEntries.length > 0
+        ? startedEntries.reduce((sum, e) => sum + e.totalScore, 0) /
+          startedEntries.length
+        : 0;
+
+    const averagedCriterionScores: Record<string, number> = {};
+    if (startedEntries.length === 1) {
+      Object.assign(averagedCriterionScores, startedEntries[0].criterionScores);
+    } else if (startedEntries.length > 1) {
+      for (const crit of loadedCriteria) {
+        const vals = startedEntries
+          .map((e) => e.criterionScores[crit.id])
+          .filter((v) => v !== undefined);
+        if (vals.length > 0) {
+          averagedCriterionScores[crit.id] =
+            vals.reduce((s, v) => s + v, 0) / vals.length;
+        }
+      }
+    }
+
+    const combinedEvaluatorName =
+      judgeEntries.length === 0
+        ? "Unassigned"
+        : judgeEntries.length === 1
+        ? judgeEntries[0].evaluatorName
+        : judgeEntries
+            .map(
+              (j) =>
+                `${j.evaluatorName} (${
+                  j.evaluationId ? j.totalScore.toFixed(1) : "Pending"
+                })`
+            )
+            .join(", ");
+
+    const combinedFeedback =
+      judgeEntries.length <= 1
+        ? firstEntry?.feedback ?? ""
+        : judgeEntries
+            .filter((j) => j.feedback.trim() !== "")
+            .map((j) => `[${j.evaluatorName}] ${j.feedback.trim()}`)
+            .join(" | ");
 
     return {
       teamId: team.id,
-      slotId: slot?.id ?? null,
-      evaluationId: evaluation?.id ?? null,
-      evaluatorId: evaluation?.evaluator_id ?? slot?.evaluator_id ?? null,
+      slotId: firstEntry?.slotId ?? null,
+      evaluationId: firstEntry?.evaluationId ?? null,
+      evaluatorId: firstEntry?.evaluatorId ?? null,
+      evaluatorIds: Array.from(new Set(judgeEntries.map((j) => j.evaluatorId))),
       teamName: team.team_name,
       projectTitle: team.project_title,
       members: team.members,
       email: team.email,
       maxQualifiedRound: team.max_qualified_round ?? 1,
-      evaluatorName: evaluator?.name ?? "Unassigned",
+      evaluatorName: combinedEvaluatorName,
       status,
-      totalScore: evaluation ? Number(evaluation.total_score) : 0,
-      feedback: evaluation?.feedback ?? "",
-      criterionScores: evaluation
-        ? scoresByEvalId.get(evaluation.id) ?? {}
-        : {},
-      criterionBands: evaluation
-        ? bandsByEvalId.get(evaluation.id) ?? {}
-        : {},
+      totalScore: Number(avgTotalScore.toFixed(2)),
+      feedback: combinedFeedback,
+      criterionScores: averagedCriterionScores,
+      criterionBands: firstEntry?.criterionBands ?? {},
+      judgeEntries,
     };
   });
 
@@ -181,6 +297,7 @@ export async function loadRoundResultsSnapshot(
     scoringMode: loadedMode,
     rubricBands: loadedBands,
     criteria: loadedCriteria,
+    evaluatorsList: loadedEvaluators.map((e) => ({ id: e.id, name: e.name })),
     rows: combined,
     advancedTeamIds,
     error: null,

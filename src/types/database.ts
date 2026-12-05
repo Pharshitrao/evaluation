@@ -45,6 +45,7 @@ export interface EventRound {
   rubric_title: string;
   rubric_bands: RubricBand[];
   status: RoundStatus;
+  judges_per_team?: number;
   created_at: string;
 }
 
@@ -79,6 +80,10 @@ export interface EvaluatorProfile {
   name: string;
   email: string;
   organization?: string;
+  specialty?: string;
+  available_from?: string | null;
+  available_to?: string | null;
+  max_teams?: number | null;
   meeting_link: string;
   created_at: string;
 }

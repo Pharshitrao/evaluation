@@ -154,11 +154,30 @@ export async function PATCH(request: Request) {
     }
 
     const adminClient = createAdminClient();
-    const updatePayload: Record<string, string> = {
+    const updatePayload: Record<string, string | number | null> = {
       name,
       meeting_link: meetingLink,
       organization,
     };
+
+    if (body.specialty !== undefined) {
+      updatePayload.specialty = String(body.specialty ?? "").trim();
+    }
+    if (body.availableFrom !== undefined) {
+      updatePayload.available_from = body.availableFrom
+        ? String(body.availableFrom).trim()
+        : null;
+    }
+    if (body.availableTo !== undefined) {
+      updatePayload.available_to = body.availableTo
+        ? String(body.availableTo).trim()
+        : null;
+    }
+    if (body.maxTeams !== undefined) {
+      const parsedMax = Number(body.maxTeams);
+      updatePayload.max_teams =
+        Number.isFinite(parsedMax) && parsedMax > 0 ? Math.floor(parsedMax) : null;
+    }
 
     let { data, error } = await adminClient
       .from("evaluators")
@@ -167,25 +186,28 @@ export async function PATCH(request: Request) {
       .select("*")
       .single();
 
-    if (error && error.message.includes("organization")) {
-      if (!organization) {
-        const retry = await adminClient
-          .from("evaluators")
-          .update({ name, meeting_link: meetingLink })
-          .eq("id", id)
-          .select("*")
-          .single();
-        data = retry.data;
-        error = retry.error;
-      } else {
-        return NextResponse.json(
-          {
-            error:
-              "Database needs supabase/06_conflict_check.sql run in Supabase SQL Editor before saving Organizer/College names.",
-          },
-          { status: 400 }
-        );
+    if (
+      error &&
+      (error.message.includes("organization") ||
+        error.message.includes("specialty") ||
+        error.message.includes("available_from") ||
+        error.message.includes("max_teams"))
+    ) {
+      const fallbackPayload: Record<string, string> = {
+        name,
+        meeting_link: meetingLink,
+      };
+      if (organization && !error.message.includes("organization")) {
+        fallbackPayload.organization = organization;
       }
+      const retry = await adminClient
+        .from("evaluators")
+        .update(fallbackPayload)
+        .eq("id", id)
+        .select("*")
+        .single();
+      data = retry.data;
+      error = retry.error;
     }
 
     if (error) {

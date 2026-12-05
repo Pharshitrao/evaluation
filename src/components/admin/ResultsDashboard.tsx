@@ -7,9 +7,11 @@ import {
   CheckSquare,
   Download,
   Edit3,
+  Loader2,
   RefreshCw,
   Save,
   Search,
+  Sparkles,
   Trophy,
   X,
 } from "lucide-react";
@@ -53,14 +55,25 @@ export function ResultsDashboard({
   const [criteria, setCriteria] = useState<EvaluationCriterion[]>(
     initialSnapshot?.criteria ?? []
   );
+  const [evaluatorsList, setEvaluatorsList] = useState<
+    Array<{ id: string; name: string }>
+  >(initialSnapshot?.evaluatorsList ?? []);
   const [rows, setRows] = useState<LeaderboardRow[]>(initialSnapshot?.rows ?? []);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<
     "all" | "Submitted" | "Draft" | "Pending"
   >("all");
+  const [evaluatorFilter, setEvaluatorFilter] = useState("all");
   const [loading, setLoading] = useState(!initialSnapshot);
   const [error, setError] = useState<string | null>(initialSnapshot?.error ?? null);
   const [success, setSuccess] = useState<string | null>(null);
+
+  // Optional AI Award Insights
+  const [aiInsights, setAiInsights] = useState<{
+    source: string;
+    summary: string;
+  } | null>(null);
+  const [aiLoading, setAiLoading] = useState(false);
 
   // Team Qualification selection for advancing to Round N+1
   const [selectedTeamIds, setSelectedTeamIds] = useState<Set<string>>(
@@ -71,6 +84,7 @@ export function ResultsDashboard({
 
   // Admin Edit Modal
   const [editingRow, setEditingRow] = useState<LeaderboardRow | null>(null);
+  const [editingJudgeSlotId, setEditingJudgeSlotId] = useState<string>("");
   const [editScores, setEditScores] = useState<Record<string, number>>({});
   const [editBands, setEditBands] = useState<Record<string, string | null>>({});
   const [editFeedback, setEditFeedback] = useState("");
@@ -86,6 +100,7 @@ export function ResultsDashboard({
     setScoringMode(snapshot.scoringMode);
     setRubricBands(snapshot.rubricBands);
     setCriteria(snapshot.criteria);
+    setEvaluatorsList(snapshot.evaluatorsList);
     setRows(snapshot.rows);
     setSelectedTeamIds(new Set(snapshot.advancedTeamIds));
     setLoading(false);
@@ -153,6 +168,12 @@ export function ResultsDashboard({
     const query = search.trim().toLowerCase();
     return rows.filter((row) => {
       if (statusFilter !== "all" && row.status !== statusFilter) return false;
+      if (
+        evaluatorFilter !== "all" &&
+        !row.evaluatorIds.includes(evaluatorFilter)
+      ) {
+        return false;
+      }
       if (!query) return true;
       return (
         row.teamName.toLowerCase().includes(query) ||
@@ -161,7 +182,7 @@ export function ResultsDashboard({
         row.feedback.toLowerCase().includes(query)
       );
     });
-  }, [rows, search, statusFilter]);
+  }, [evaluatorFilter, rows, search, statusFilter]);
 
   const submittedCount = rows.filter((r) => r.status === "Submitted").length;
   const evaluatedRows = rows.filter((r) => r.status !== "Pending");
@@ -247,24 +268,38 @@ export function ResultsDashboard({
     }
   };
 
-  const openAdminEdit = (row: LeaderboardRow) => {
+  const populateModalForJudge = (row: LeaderboardRow, slotId: string) => {
+    const entry =
+      row.judgeEntries.find((j) => j.slotId === slotId) ?? row.judgeEntries[0];
     const initial: Record<string, number> = {};
     const initialBands: Record<string, string | null> = {};
     for (const c of criteria) {
-      initial[c.id] = row.criterionScores[c.id] ?? 0;
-      initialBands[c.id] = row.criterionBands[c.id] ?? null;
+      initial[c.id] = entry ? entry.criterionScores[c.id] ?? 0 : row.criterionScores[c.id] ?? 0;
+      initialBands[c.id] = entry ? entry.criterionBands[c.id] ?? null : row.criterionBands[c.id] ?? null;
     }
-    setEditingRow(row);
+    setEditingJudgeSlotId(entry?.slotId ?? row.slotId ?? "");
     setEditScores(initial);
     setEditBands(initialBands);
-    setEditFeedback(row.feedback);
-    setEditSubmitted(row.status === "Submitted");
+    setEditFeedback(entry?.feedback ?? row.feedback);
+    setEditSubmitted(entry ? entry.isSubmitted : row.status === "Submitted");
+  };
+
+  const openAdminEdit = (row: LeaderboardRow) => {
+    setEditingRow(row);
+    populateModalForJudge(row, row.judgeEntries[0]?.slotId ?? row.slotId ?? "");
     setError(null);
   };
 
   const handleSaveAdminEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingRow || !editingRow.slotId || !editingRow.evaluatorId) {
+    const activeEntry =
+      editingRow?.judgeEntries.find((j) => j.slotId === editingJudgeSlotId) ??
+      editingRow?.judgeEntries[0];
+    const targetSlotId = activeEntry?.slotId ?? editingRow?.slotId ?? null;
+    const targetEvaluatorId = activeEntry?.evaluatorId ?? editingRow?.evaluatorId ?? null;
+    let targetEvalId = activeEntry?.evaluationId ?? editingRow?.evaluationId ?? null;
+
+    if (!editingRow || !targetSlotId || !targetEvaluatorId) {
       setError("Assign this team to an evaluator slot before entering marks.");
       return;
     }
@@ -280,18 +315,16 @@ export function ResultsDashboard({
         0
       );
 
-      let targetEvalId = editingRow.evaluationId;
-
       if (!targetEvalId) {
         const { data: created, error: createErr } = await supabase
           .from("evaluations")
           .upsert(
             {
-              slot_id: editingRow.slotId,
+              slot_id: targetSlotId,
               event_id: eventId,
               round_number: selectedRound,
               team_id: editingRow.teamId,
-              evaluator_id: editingRow.evaluatorId,
+              evaluator_id: targetEvaluatorId,
               feedback: editFeedback,
               total_score: Number(newTotal.toFixed(2)),
               is_submitted: editSubmitted,
@@ -342,6 +375,41 @@ export function ResultsDashboard({
       setError(err instanceof Error ? err.message : "Could not save changes.");
     } finally {
       setSavingEdit(false);
+    }
+  };
+
+  const handleGenerateAiInsights = async () => {
+    setAiLoading(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/admin/ai-summary", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          eventName,
+          roundNumber: selectedRound,
+          maxPossible,
+          teams: rows.slice(0, 25).map((r, idx) => ({
+            rank: idx + 1,
+            teamName: r.teamName,
+            projectTitle: r.projectTitle,
+            evaluatorName: r.evaluatorName,
+            status: r.status,
+            totalScore: r.totalScore,
+            feedback: r.feedback,
+          })),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error ?? "Could not generate insights.");
+      } else {
+        setAiInsights({ source: data.source, summary: data.summary });
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Network error.");
+    } finally {
+      setAiLoading(false);
     }
   };
 
@@ -410,6 +478,7 @@ export function ResultsDashboard({
               onClick={() => {
                 setError(null);
                 setSuccess(null);
+                setAiInsights(null);
                 setSelectedRound(r);
               }}
               className={`rounded-xl px-4 py-2 text-xs font-semibold transition sm:text-sm ${
@@ -441,6 +510,19 @@ export function ResultsDashboard({
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
+            onClick={handleGenerateAiInsights}
+            disabled={aiLoading || rows.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300"
+          >
+            {aiLoading ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Sparkles className="h-4 w-4" />
+            )}
+            AI Award Insights
+          </button>
+          <button
+            type="button"
             onClick={() => loadResults(selectedRound, true)}
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >
@@ -461,6 +543,28 @@ export function ResultsDashboard({
 
       <ErrorBanner message={error} onDismiss={() => setError(null)} />
       <SuccessBanner message={success} onDismiss={() => setSuccess(null)} />
+
+      {aiInsights && (
+        <section className="rounded-2xl border border-indigo-200 bg-indigo-50/50 p-4 dark:border-indigo-900 dark:bg-indigo-950/30">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="flex items-center gap-1.5 text-sm font-bold text-indigo-800 dark:text-indigo-300">
+              <Sparkles className="h-4 w-4" />
+              Round {selectedRound} Award &amp; Judging Summary (
+              {aiInsights.source === "gemini" ? "Gemini AI" : "Built-in Digest"})
+            </h3>
+            <button
+              type="button"
+              onClick={() => setAiInsights(null)}
+              className="rounded p-1 text-slate-500 hover:bg-white dark:hover:bg-slate-900"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+          <pre className="mt-2 whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+            {aiInsights.summary}
+          </pre>
+        </section>
+      )}
 
       {/* Summary Cards */}
       <div className="grid gap-4 sm:grid-cols-3">
@@ -574,6 +678,22 @@ export function ResultsDashboard({
           <option value="Draft">Drafts</option>
           <option value="Pending">Pending</option>
         </select>
+
+        {evaluatorsList.length > 1 && (
+          <select
+            value={evaluatorFilter}
+            onChange={(e) => setEvaluatorFilter(e.target.value)}
+            aria-label="Filter results by evaluator"
+            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+          >
+            <option value="all">All Evaluators</option>
+            {evaluatorsList.map((ev) => (
+              <option key={ev.id} value={ev.id}>
+                {ev.name}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
 
       {/* Leaderboard Table */}
@@ -723,6 +843,32 @@ export function ResultsDashboard({
             </div>
 
             <form onSubmit={handleSaveAdminEdit} className="mt-5 space-y-4">
+              {editingRow.judgeEntries.length > 1 && (
+                <div>
+                  <label className="block text-xs font-semibold uppercase text-slate-500">
+                    Select Evaluator Sheet to Edit (Multi-Judge Panel)
+                  </label>
+                  <select
+                    value={editingJudgeSlotId}
+                    onChange={(e) =>
+                      populateModalForJudge(editingRow, e.target.value)
+                    }
+                    className="mt-1 w-full rounded-xl border border-indigo-300 bg-white px-3 py-2 text-xs font-semibold dark:border-indigo-700 dark:bg-slate-950 dark:text-white"
+                  >
+                    {editingRow.judgeEntries.map((j) => (
+                      <option key={j.slotId} value={j.slotId}>
+                        {j.evaluatorName} —{" "}
+                        {j.evaluationId
+                          ? `${j.totalScore.toFixed(1)} (${
+                              j.isSubmitted ? "Submitted" : "Draft"
+                            })`
+                          : "Pending"}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {criteria.map((c) => {
                 const critMax = getCriterionMax(c);
                 return (

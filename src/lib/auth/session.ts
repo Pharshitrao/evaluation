@@ -107,6 +107,23 @@ export const getAuthSessionInfo = cache(
 );
 
 /**
+ * Verifies Admin access without redirecting (for JSON API Route Handlers).
+ */
+export async function verifyAdminRequest(): Promise<boolean> {
+  const authUser = await getVerifiedAuthSubject();
+  if (!authUser) return false;
+
+  const supabase = await createClient();
+  const { data: adminRow } = await supabase
+    .from("admin_users")
+    .select("user_id")
+    .eq("user_id", authUser.userId)
+    .maybeSingle();
+
+  return Boolean(adminRow);
+}
+
+/**
  * Fast-path Admin verification: skips querying evaluators and deduplicates per request via React cache().
  */
 export const requireAdmin = cache(async (): Promise<AuthSessionInfo> => {

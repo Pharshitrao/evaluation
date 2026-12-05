@@ -8,9 +8,11 @@ import {
   Check,
   Download,
   FileSpreadsheet,
+  Lock,
   Save,
   ShieldCheck,
   Sparkles,
+  Unlock,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { downloadCsvFile } from "@/lib/export/csv";
@@ -20,10 +22,19 @@ import {
   hasTeamEvaluatorConflict,
 } from "@/lib/scheduling/conflictCheck";
 import {
+  computeScheduleAudit,
   generateEvenDraftSlots,
   recalculateDraftSlotTimes,
   type DraftSlot,
+  type GenerateSlotsOptions,
 } from "@/lib/scheduling/autoAssign";
+import type {
+  BreakInterval,
+  CompareRuleMode,
+  EvaluatorScheduleRule,
+  ParsedAiSchedulePlan,
+} from "@/lib/scheduling/scheduleTypes";
+import { ScheduleOptionsPanel } from "@/components/admin/ScheduleOptionsPanel";
 import {
   ErrorBanner,
   LoadingSpinner,
@@ -74,7 +85,43 @@ export function SlotScheduler({
     initialEvent?.minutes_per_team ?? 10
   );
   const [gapMinutes, setGapMinutes] = useState(initialEvent?.gap_minutes ?? 2);
-  const [avoidConflicts, setAvoidConflicts] = useState(true);
+
+  // Optional scheduling toggles (each can be included or skipped by Admin)
+  const [showAiAssistant, setShowAiAssistant] = useState(false);
+  const [showBreaks, setShowBreaks] = useState(false);
+  const [showCompareRule, setShowCompareRule] = useState(true);
+  const [showEvaluatorRules, setShowEvaluatorRules] = useState(false);
+  const [showMultiJudge, setShowMultiJudge] = useState(false);
+
+  const [breaks, setBreaks] = useState<BreakInterval[]>([]);
+  const [autoBreakEvery, setAutoBreakEvery] = useState(0);
+  const [autoBreakMinutes, setAutoBreakMinutes] = useState(10);
+  const [cutoffTime, setCutoffTime] = useState("");
+  const [compareRuleMode, setCompareRuleMode] = useState<CompareRuleMode>("avoid");
+  const [judgesPerTeam, setJudgesPerTeam] = useState(1);
+  const [evaluatorRules, setEvaluatorRules] = useState<
+    Record<string, EvaluatorScheduleRule>
+  >(() => {
+    const map: Record<string, EvaluatorScheduleRule> = {};
+    for (const ev of initialEvaluators ?? []) {
+      if (ev.available_from || ev.available_to || ev.max_teams || ev.specialty) {
+        map[ev.id] = {
+          evaluatorId: ev.id,
+          availableFrom: ev.available_from?.slice(0, 5) ?? "",
+          availableTo: ev.available_to?.slice(0, 5) ?? "",
+          maxTeams: ev.max_teams ?? null,
+          preferredTracks: ev.specialty ?? "",
+        };
+      }
+    }
+    return map;
+  });
+  const [pinnedSlots, setPinnedSlots] = useState<
+    Array<{ team_id: string; evaluator_id: string }>
+  >([]);
+  const [savingDefaults, setSavingDefaults] = useState(false);
+  const [draftEvalFilter, setDraftEvalFilter] = useState("all");
+  const [savedEvalFilter, setSavedEvalFilter] = useState("all");
 
   const [loading, setLoading] = useState(!hasPrefetched);
   const [saving, setSaving] = useState(false);
@@ -158,14 +205,69 @@ export function SlotScheduler({
     [allTeams, event?.conflict_field_key]
   );
 
-  const evaluatorsWithOrgCount = useMemo(
-    () => evaluators.filter((ev) => (ev.organization ?? "").trim() !== "").length,
-    [evaluators]
+  const availableTracks = useMemo(() => {
+    const set = new Set<string>();
+    const fieldKey =
+      event?.conflict_field_key || detectSuggestedCompareField(allTeams);
+    for (const t of allTeams) {
+      const val = getTeamCompareValue(t, fieldKey);
+      if (val) set.add(val);
+      const trackRaw = t.extra_details?.["TRACK CHOICE"] ?? t.extra_details?.Track;
+      if (trackRaw) set.add(String(trackRaw).trim());
+    }
+    return Array.from(set).filter(Boolean).sort((a, b) => a.localeCompare(b));
+  }, [allTeams, event?.conflict_field_key]);
+
+  const activeScheduleOptions = useMemo<GenerateSlotsOptions>(
+    () => ({
+      breaks: showBreaks ? breaks : [],
+      autoBreakEvery: showBreaks ? autoBreakEvery : 0,
+      autoBreakMinutes: showBreaks ? autoBreakMinutes : 0,
+      cutoffTime: showBreaks ? cutoffTime : "",
+      compareRuleMode: showCompareRule ? compareRuleMode : "off",
+      conflictFieldKey:
+        event?.conflict_field_key || detectSuggestedCompareField(allTeams),
+      judgesPerTeam: showMultiJudge ? judgesPerTeam : 1,
+      evaluatorRules: showEvaluatorRules ? evaluatorRules : undefined,
+      pinnedAssignments: pinnedSlots,
+    }),
+    [
+      allTeams,
+      autoBreakEvery,
+      autoBreakMinutes,
+      breaks,
+      compareRuleMode,
+      cutoffTime,
+      evaluatorRules,
+      event?.conflict_field_key,
+      judgesPerTeam,
+      pinnedSlots,
+      showBreaks,
+      showCompareRule,
+      showEvaluatorRules,
+      showMultiJudge,
+    ]
   );
 
-  const draftConflictCount = useMemo(
-    () => draftSlots.filter((s) => s.has_conflict).length,
-    [draftSlots]
+  const draftAudit = useMemo(
+    () => computeScheduleAudit(draftSlots, activeScheduleOptions),
+    [activeScheduleOptions, draftSlots]
+  );
+
+  const filteredDraftSlots = useMemo(
+    () =>
+      draftEvalFilter === "all"
+        ? draftSlots
+        : draftSlots.filter((s) => s.evaluator_id === draftEvalFilter),
+    [draftEvalFilter, draftSlots]
+  );
+
+  const filteredSavedSlots = useMemo(
+    () =>
+      savedEvalFilter === "all"
+        ? savedSlotsForRound
+        : savedSlotsForRound.filter((s) => s.evaluator_id === savedEvalFilter),
+    [savedEvalFilter, savedSlotsForRound]
   );
 
   const exportScheduleRows = useCallback(
@@ -280,15 +382,138 @@ export function SlotScheduler({
       startTime,
       minutesPerTeam,
       gapMinutes,
-      {
-        avoidConflicts,
-        conflictFieldKey: event?.conflict_field_key || detectSuggestedCompareField(allTeams),
-      }
+      activeScheduleOptions
     );
     setDraftSlots(generated);
   };
 
-  const handleReassignDraft = (teamId: string, newEvaluatorId: string) => {
+  const handleApplyAiPlan = (plan: ParsedAiSchedulePlan) => {
+    if (plan.startTime) setStartTime(plan.startTime);
+    if (plan.minutesPerTeam) setMinutesPerTeam(plan.minutesPerTeam);
+    if (plan.gapMinutes !== undefined) setGapMinutes(plan.gapMinutes);
+    if (plan.cutoffTime) {
+      setShowBreaks(true);
+      setCutoffTime(plan.cutoffTime);
+    }
+    if (plan.breaks && plan.breaks.length > 0) {
+      setShowBreaks(true);
+      setBreaks(plan.breaks);
+    }
+    if (plan.autoBreakEvery && plan.autoBreakMinutes) {
+      setShowBreaks(true);
+      setAutoBreakEvery(plan.autoBreakEvery);
+      setAutoBreakMinutes(plan.autoBreakMinutes);
+    }
+    if (plan.compareRuleMode) {
+      setShowCompareRule(true);
+      setCompareRuleMode(plan.compareRuleMode);
+    }
+    if (plan.judgesPerTeam && plan.judgesPerTeam > 1) {
+      setShowMultiJudge(true);
+      setJudgesPerTeam(plan.judgesPerTeam);
+    }
+    if (plan.evaluatorUpdates && plan.evaluatorUpdates.length > 0) {
+      setShowEvaluatorRules(true);
+      setEvaluatorRules((prev) => {
+        const next = { ...prev };
+        for (const u of plan.evaluatorUpdates ?? []) {
+          next[u.evaluatorId] = {
+            ...(next[u.evaluatorId] ?? {}),
+            ...(u.availableFrom ? { availableFrom: u.availableFrom } : {}),
+            ...(u.availableTo ? { availableTo: u.availableTo } : {}),
+            ...(u.maxTeams !== undefined ? { maxTeams: u.maxTeams } : {}),
+            ...(u.preferredTracks ? { preferredTracks: u.preferredTracks } : {}),
+            evaluatorId: u.evaluatorId,
+          };
+        }
+        return next;
+      });
+    }
+    if (plan.teamLocks && plan.teamLocks.length > 0) {
+      setPinnedSlots((prev) => {
+        const merged = [...prev];
+        for (const lock of plan.teamLocks ?? []) {
+          if (
+            !merged.some(
+              (p) => p.team_id === lock.teamId && p.evaluator_id === lock.evaluatorId
+            )
+          ) {
+            merged.push({ team_id: lock.teamId, evaluator_id: lock.evaluatorId });
+          }
+        }
+        return merged;
+      });
+    }
+  };
+
+  const handleSaveEvaluatorDefaults = async () => {
+    setSavingDefaults(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      await Promise.all(
+        evaluators.map(async (ev) => {
+          const rule = evaluatorRules[ev.id];
+          if (!rule) return;
+          const res = await fetch("/api/admin/evaluators", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id: ev.id,
+              name: ev.name,
+              organization: ev.organization ?? "",
+              meetingLink: ev.meeting_link,
+              specialty: rule.preferredTracks ?? "",
+              availableFrom: rule.availableFrom ?? "",
+              availableTo: rule.availableTo ?? "",
+              maxTeams: rule.maxTeams ?? null,
+            }),
+          });
+          if (!res.ok) {
+            const d = await res.json();
+            throw new Error(d.error ?? "Failed to save defaults.");
+          }
+        })
+      );
+      setSuccess("Saved evaluator availability & track defaults for future rounds!");
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `${err.message} (Make sure supabase/08_advanced_scheduling.sql is run if saving availability columns.)`
+          : "Could not save defaults."
+      );
+    } finally {
+      setSavingDefaults(false);
+    }
+  };
+
+  const handleTogglePin = (teamId: string, evaluatorId: string) => {
+    setPinnedSlots((prev) => {
+      const exists = prev.some(
+        (p) => p.team_id === teamId && p.evaluator_id === evaluatorId
+      );
+      const nextPins = exists
+        ? prev.filter(
+            (p) => !(p.team_id === teamId && p.evaluator_id === evaluatorId)
+          )
+        : [...prev, { team_id: teamId, evaluator_id: evaluatorId }];
+
+      setDraftSlots((current) =>
+        current.map((s) =>
+          s.team_id === teamId && s.evaluator_id === evaluatorId
+            ? { ...s, locked: !exists }
+            : s
+        )
+      );
+      return nextPins;
+    });
+  };
+
+  const handleReassignDraft = (
+    teamId: string,
+    oldEvaluatorId: string,
+    newEvaluatorId: string
+  ) => {
     const assignments = draftSlots
       .map((slot) => {
         const team = teamMap.get(slot.team_id);
@@ -296,10 +521,16 @@ export function SlotScheduler({
         return {
           team,
           evaluator_id:
-            slot.team_id === teamId ? newEvaluatorId : slot.evaluator_id,
+            slot.team_id === teamId && slot.evaluator_id === oldEvaluatorId
+              ? newEvaluatorId
+              : slot.evaluator_id,
+          locked: slot.locked,
         };
       })
-      .filter((x): x is { team: Team; evaluator_id: string } => x !== null);
+      .filter(
+        (x): x is { team: Team; evaluator_id: string; locked: boolean | undefined } =>
+          x !== null
+      );
 
     setDraftSlots(
       recalculateDraftSlotTimes(
@@ -309,7 +540,7 @@ export function SlotScheduler({
         startTime,
         minutesPerTeam,
         gapMinutes,
-        event?.conflict_field_key || detectSuggestedCompareField(allTeams)
+        activeScheduleOptions
       )
     );
   };
@@ -366,9 +597,22 @@ export function SlotScheduler({
     const { error: insertErr } = await supabase.from("slots").insert(payload);
 
     if (insertErr) {
-      setError(insertErr.message);
+      setError(
+        insertErr.message.includes("slots_event_round_team_key") ||
+          insertErr.message.includes("slots_event_id_team_id_key")
+          ? "To confirm multi-judge (2+ evaluators per team) slots, run supabase/08_advanced_scheduling.sql in Supabase SQL Editor first."
+          : insertErr.message
+      );
     } else {
+      const activeJudgesPerTeam = showMultiJudge ? judgesPerTeam : 1;
+      await supabase
+        .from("event_rounds")
+        .update({ judges_per_team: activeJudgesPerTeam })
+        .eq("event_id", eventId)
+        .eq("round_number", selectedRound);
+
       setDraftSlots([]);
+      setPinnedSlots([]);
       setSuccess(
         `Confirmed and saved ${payload.length} Round ${selectedRound} judging slots!`
       );
@@ -531,52 +775,64 @@ export function SlotScheduler({
           </div>
         </div>
 
-        {/* Conflict-of-Interest Option */}
-        <div className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3.5 dark:border-indigo-900/60 dark:bg-indigo-950/20">
-          <label className="flex cursor-pointer items-start gap-2.5">
-            <input
-              type="checkbox"
-              checked={avoidConflicts}
-              onChange={(e) => setAvoidConflicts(e.target.checked)}
-              className="mt-0.5 h-4 w-4 rounded accent-indigo-600"
-            />
-            <div className="flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <ShieldCheck className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                <span className="text-xs font-bold text-slate-900 sm:text-sm dark:text-white">
-                  Avoid assigning same Organization / College evaluator to teams
-                </span>
-              </div>
-              <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                Compares each team&apos;s <strong>{resolvedCompareField}</strong> against
-                evaluators&apos; organization ({evaluatorsWithOrgCount}/{evaluators.length}{" "}
-                evaluators set).{" "}
-                <Link
-                  href={`/admin/events/${eventId}/participants`}
-                  className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
-                >
-                  Change compare field
-                </Link>{" "}
-                ·{" "}
-                <Link
-                  href={`/admin/events/${eventId}/evaluators`}
-                  className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
-                >
-                  Edit evaluator orgs
-                </Link>
-              </p>
-            </div>
-          </label>
-        </div>
+        {/* Optional Add-On Controls (AI Assistant, Breaks, Conflict/Track Rules, Judge Windows, Multi-Judge) */}
+        <ScheduleOptionsPanel
+          eventId={eventId}
+          evaluators={evaluators}
+          resolvedCompareField={resolvedCompareField}
+          availableTracks={availableTracks}
+          teamsPayload={qualifiedTeams.map((t) => ({
+            id: t.id,
+            team_name: t.team_name,
+          }))}
+          showAiAssistant={showAiAssistant}
+          setShowAiAssistant={setShowAiAssistant}
+          showBreaks={showBreaks}
+          setShowBreaks={setShowBreaks}
+          showCompareRule={showCompareRule}
+          setShowCompareRule={setShowCompareRule}
+          showEvaluatorRules={showEvaluatorRules}
+          setShowEvaluatorRules={setShowEvaluatorRules}
+          showMultiJudge={showMultiJudge}
+          setShowMultiJudge={setShowMultiJudge}
+          breaks={breaks}
+          setBreaks={setBreaks}
+          autoBreakEvery={autoBreakEvery}
+          setAutoBreakEvery={setAutoBreakEvery}
+          autoBreakMinutes={autoBreakMinutes}
+          setAutoBreakMinutes={setAutoBreakMinutes}
+          cutoffTime={cutoffTime}
+          setCutoffTime={setCutoffTime}
+          compareRuleMode={compareRuleMode}
+          setCompareRuleMode={setCompareRuleMode}
+          judgesPerTeam={judgesPerTeam}
+          setJudgesPerTeam={setJudgesPerTeam}
+          evaluatorRules={evaluatorRules}
+          setEvaluatorRules={setEvaluatorRules}
+          onApplyAiPlan={handleApplyAiPlan}
+          onSaveEvaluatorDefaults={handleSaveEvaluatorDefaults}
+          savingDefaults={savingDefaults}
+        />
 
-        <button
-          type="button"
-          onClick={handleGeneratePreview}
-          className="mt-5 inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700"
-        >
-          <Sparkles className="h-4 w-4" />
-          Auto-Divide Round {selectedRound} Teams &amp; Preview Slots
-        </button>
+        <div className="mt-5 flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={handleGeneratePreview}
+            className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-indigo-700"
+          >
+            <Sparkles className="h-4 w-4" />
+            Auto-Divide Round {selectedRound} Teams &amp; Preview Slots
+          </button>
+          {pinnedSlots.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setPinnedSlots([])}
+              className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
+            >
+              Clear {pinnedSlots.length} Pinned Slot(s)
+            </button>
+          )}
+        </div>
       </section>
 
       {/* Draft Preview Before Confirmation */}
@@ -586,32 +842,33 @@ export function SlotScheduler({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  Preview Round {selectedRound} Distribution
+                  Preview Round {selectedRound} Distribution ({draftAudit.totalSlots} slots
+                  · ends {draftAudit.finishTime})
                 </h3>
-                {avoidConflicts && (
+                {showCompareRule && compareRuleMode !== "off" && (
                   <span
                     className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                      draftConflictCount === 0
+                      draftAudit.conflictCount === 0
                         ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300"
                         : "bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300"
                     }`}
                   >
-                    {draftConflictCount === 0 ? (
+                    {draftAudit.conflictCount === 0 ? (
                       <>
-                        <ShieldCheck className="h-3.5 w-3.5" />0 Org Conflicts
+                        <ShieldCheck className="h-3.5 w-3.5" />0 Rule Conflicts
                       </>
                     ) : (
                       <>
                         <AlertTriangle className="h-3.5 w-3.5" />
-                        {draftConflictCount} Unavoidable/Manual Conflict(s)
+                        {draftAudit.conflictCount} Conflict(s)
                       </>
                     )}
                   </span>
                 )}
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-300">
-                Change any team&apos;s evaluator in the dropdown — times and conflict checks
-                update automatically.
+                Change any evaluator in the dropdown or Pin a row before regenerating —
+                times, breaks, and warnings recalculate automatically.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -647,23 +904,53 @@ export function SlotScheduler({
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-2">
-            {evaluators.map((ev) => (
-              <span
-                key={ev.id}
-                className="rounded-full border border-indigo-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 dark:border-indigo-800 dark:bg-slate-900 dark:text-slate-200"
+          {draftAudit.warnings.length > 0 && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+              {draftAudit.warnings.map((w) => (
+                <div key={w} className="flex items-center gap-1.5 font-medium">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  {w}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-2">
+              {evaluators.map((ev) => (
+                <span
+                  key={ev.id}
+                  className="rounded-full border border-indigo-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 dark:border-indigo-800 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  {ev.name}
+                  {ev.organization ? ` (${ev.organization})` : ""}:{" "}
+                  {evaluatorCountsInDraft.get(ev.id) ?? 0} slots
+                </span>
+              ))}
+            </div>
+
+            {evaluators.length > 1 && (
+              <select
+                value={draftEvalFilter}
+                onChange={(e) => setDraftEvalFilter(e.target.value)}
+                aria-label="Filter draft preview by evaluator"
+                className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold dark:border-slate-700 dark:bg-slate-900 dark:text-white"
               >
-                {ev.name}
-                {ev.organization ? ` (${ev.organization})` : ""}:{" "}
-                {evaluatorCountsInDraft.get(ev.id) ?? 0} teams
-              </span>
-            ))}
+                <option value="all">Filter: All Evaluators</option>
+                {evaluators.map((ev) => (
+                  <option key={ev.id} value={ev.id}>
+                    {ev.name}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
             <table className="w-full text-left text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
                 <tr>
+                  <th className="px-3 py-2.5 text-center">Pin</th>
                   <th className="px-4 py-2.5">Team &amp; {resolvedCompareField}</th>
                   <th className="px-4 py-2.5">Project</th>
                   <th className="px-4 py-2.5">Assigned Evaluator</th>
@@ -671,57 +958,91 @@ export function SlotScheduler({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {draftSlots.map((slot) => (
-                  <tr
-                    key={slot.team_id}
-                    className={
-                      slot.has_conflict
-                        ? "bg-amber-50/70 dark:bg-amber-950/20"
-                        : undefined
-                    }
-                  >
-                    <td className="px-4 py-2.5">
-                      <div className="font-semibold text-slate-900 dark:text-white">
-                        {slot.team_name}
-                      </div>
-                      {slot.team_org && (
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {slot.team_org}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">
-                      {slot.project_title}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <select
-                          value={slot.evaluator_id}
-                          onChange={(e) =>
-                            handleReassignDraft(slot.team_id, e.target.value)
+                {filteredDraftSlots.map((slot) => {
+                  const hasAnyWarn = slot.has_conflict || slot.warnings.length > 0;
+                  return (
+                    <tr
+                      key={`${slot.team_id}-${slot.evaluator_id}`}
+                      className={
+                        hasAnyWarn
+                          ? "bg-amber-50/70 dark:bg-amber-950/20"
+                          : undefined
+                      }
+                    >
+                      <td className="px-3 py-2.5 text-center">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleTogglePin(slot.team_id, slot.evaluator_id)
                           }
-                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                          title={
+                            slot.locked
+                              ? "Pinned (unlock slot)"
+                              : "Pin slot when regenerating"
+                          }
+                          className={`rounded-lg p-1.5 transition ${
+                            slot.locked
+                              ? "bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300"
+                              : "text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          }`}
                         >
-                          {evaluators.map((ev) => (
-                            <option key={ev.id} value={ev.id}>
-                              {ev.name}
-                              {ev.organization ? ` (${ev.organization})` : ""}
-                            </option>
-                          ))}
-                        </select>
-                        {slot.has_conflict && (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
-                            <AlertTriangle className="h-3 w-3" />
-                            Same Org Conflict
-                          </span>
+                          {slot.locked ? (
+                            <Lock className="h-3.5 w-3.5" />
+                          ) : (
+                            <Unlock className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <div className="font-semibold text-slate-900 dark:text-white">
+                          {slot.team_name}
+                        </div>
+                        {slot.team_org && (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {slot.team_org}
+                          </div>
                         )}
-                      </div>
-                    </td>
-                    <td className="px-4 py-2.5 font-mono text-xs">
-                      {slot.slot_date} · {slot.start_time} – {slot.end_time}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="px-4 py-2.5 text-slate-600 dark:text-slate-300">
+                        {slot.project_title}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            value={slot.evaluator_id}
+                            onChange={(e) =>
+                              handleReassignDraft(
+                                slot.team_id,
+                                slot.evaluator_id,
+                                e.target.value
+                              )
+                            }
+                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                          >
+                            {evaluators.map((ev) => (
+                              <option key={ev.id} value={ev.id}>
+                                {ev.name}
+                                {ev.organization ? ` (${ev.organization})` : ""}
+                              </option>
+                            ))}
+                          </select>
+                          {slot.warnings.map((w) => (
+                            <span
+                              key={w}
+                              className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300"
+                            >
+                              <AlertTriangle className="h-3 w-3" />
+                              {w}
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-xs">
+                        {slot.slot_date} · {slot.start_time} – {slot.end_time}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -736,7 +1057,22 @@ export function SlotScheduler({
           </h3>
 
           {savedSlotsForRound.length > 0 && (
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {evaluators.length > 1 && (
+                <select
+                  value={savedEvalFilter}
+                  onChange={(e) => setSavedEvalFilter(e.target.value)}
+                  aria-label="Filter confirmed slots by evaluator"
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                >
+                  <option value="all">All Evaluators</option>
+                  {evaluators.map((ev) => (
+                    <option key={ev.id} value={ev.id}>
+                      {ev.name}
+                    </option>
+                  ))}
+                </select>
+              )}
               <button
                 type="button"
                 onClick={() =>
@@ -779,7 +1115,7 @@ export function SlotScheduler({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {savedSlotsForRound.map((slot) => {
+                {filteredSavedSlots.map((slot) => {
                   const team = teamMap.get(slot.team_id);
                   const assignedEval = evaluatorMap.get(slot.evaluator_id);
                   const conflictInfo = team

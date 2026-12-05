@@ -85,6 +85,7 @@ create table if not exists public.event_rounds (
     {"id":"band-5","title":"Poor","score":0,"sort_order":5}
   ]'::jsonb,
   status text not null default 'upcoming' check (status in ('upcoming', 'active', 'completed')),
+  judges_per_team integer not null default 1 check (judges_per_team >= 1),
   created_at timestamptz not null default now(),
   unique (event_id, round_number)
 );
@@ -170,6 +171,10 @@ create table if not exists public.evaluators (
   name text not null,
   email text not null,
   organization text not null default '',
+  specialty text not null default '',
+  available_from time,
+  available_to time,
+  max_teams integer,
   meeting_link text not null default '',
   created_at timestamptz not null default now(),
   unique (event_id, user_id),
@@ -188,7 +193,7 @@ create table if not exists public.slots (
   end_time time not null,
   sort_order integer not null default 0,
   created_at timestamptz not null default now(),
-  unique (event_id, round_number, team_id)
+  unique (event_id, round_number, team_id, evaluator_id)
 );
 
 -- 7. Evaluations (one evaluation sheet per slot)

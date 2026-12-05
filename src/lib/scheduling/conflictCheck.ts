@@ -277,3 +277,28 @@ export function hasTeamEvaluatorConflict(
     evaluatorOrg,
   };
 }
+
+/**
+ * Checks if a team matches any comma-separated track/category keywords configured for an evaluator.
+ */
+export function teamMatchesKeywords(
+  team: Team,
+  keywordsRaw: string,
+  preferredFieldKey?: string
+): boolean {
+  const keywords = keywordsRaw
+    .split(/[,;/|]+/)
+    .map((k) => k.trim().toLowerCase())
+    .filter(Boolean);
+
+  if (keywords.length === 0) return false;
+
+  const haystackParts = [
+    getTeamCompareValue(team, preferredFieldKey),
+    team.project_title ?? "",
+    ...Object.values(team.extra_details ?? {}).map((v) => String(v ?? "")),
+  ];
+  const haystack = haystackParts.join(" ").toLowerCase();
+
+  return keywords.some((kw) => haystack.includes(kw));
+}
