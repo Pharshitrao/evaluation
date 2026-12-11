@@ -22,6 +22,7 @@ export interface DraftSlot {
   sort_order: number;
   team_org: string;
   evaluator_org: string;
+  panel_group?: string;
   has_conflict: boolean;
   warnings: string[];
   locked?: boolean;
@@ -116,6 +117,7 @@ function getEffectiveEvaluatorRule(
   const override = options?.evaluatorRules?.[evaluator.id];
   return {
     evaluatorId: evaluator.id,
+    panelGroup: (override?.panelGroup ?? evaluator.panel_group ?? "").trim(),
     availableFrom:
       override?.availableFrom ??
       (evaluator.available_from ? evaluator.available_from.slice(0, 5) : ""),
@@ -156,6 +158,7 @@ export function recalculateDraftSlotTimes(
     : null;
   const compareMode = resolveCompareMode(options);
   const conflictFieldKey = options.conflictFieldKey;
+  const panelTogether = options.panelTimingMode === "together";
 
   const evaluatorMap = new Map(evaluators.map((ev) => [ev.id, ev]));
   const perEvaluatorOrder = new Map<string, number>();
@@ -171,8 +174,116 @@ export function recalculateDraftSlotTimes(
     perEvaluatorCursor.set(ev.id, availStart);
   }
 
-  return assignments.map(({ team, evaluator_id, locked }) => {
+  const buildDraftSlot = (
+    team: Team,
+    evaluator_id: string,
+    locked: boolean | undefined,
+    span: TimeSpan,
+    idx: number
+  ): DraftSlot => {
     const evaluator = evaluatorMap.get(evaluator_id);
+    const rule = evaluator ? getEffectiveEvaluatorRule(evaluator, options) : null;
+    const teamOrg = getTeamCompareValue(team, conflictFieldKey);
+    const evaluatorOrg = (evaluator?.organization ?? "").trim();
+    const { conflict: orgMatch } = hasTeamEvaluatorConflict(
+      team,
+      evaluator,
+      conflictFieldKey
+    );
+
+    const warnings: string[] = [];
+    let hasConflict = false;
+
+    if (compareMode === "avoid" && orgMatch) {
+      hasConflict = true;
+      warnings.push(`Same ${conflictFieldKey || "Org"} conflict`);
+    } else if (compareMode === "require") {
+      const trackKeywords = rule?.preferredTracks || evaluatorOrg;
+      if (
+        teamOrg &&
+        trackKeywords &&
+        !organizationsMatch(teamOrg, trackKeywords) &&
+        !teamMatchesKeywords(team, trackKeywords, conflictFieldKey)
+      ) {
+        hasConflict = true;
+        warnings.push(`${conflictFieldKey || "Track"} mismatch`);
+      }
+    }
+
+    if (rule?.availableTo) {
+      const evEndMin = parseTimeToMinutes(rule.availableTo);
+      if (span.end > evEndMin) {
+        warnings.push(`Past judge limit (${rule.availableTo})`);
+      }
+    }
+    if (cutoffMin !== null && span.end > cutoffMin) {
+      warnings.push(`Past cutoff (${options.cutoffTime})`);
+    }
+
+    return {
+      team_id: team.id,
+      team_name: team.team_name,
+      project_title: team.project_title,
+      evaluator_id,
+      slot_date: slotDate,
+      start_time: formatMinutesToTime(span.start),
+      end_time: formatMinutesToTime(span.end),
+      sort_order: idx + 1,
+      team_org: teamOrg,
+      evaluator_org: evaluatorOrg,
+      panel_group: rule?.panelGroup || "",
+      has_conflict: hasConflict,
+      warnings,
+      locked,
+    };
+  };
+
+  if (panelTogether) {
+    // Group slots by team in order so every judge in a team's panel evaluates at the exact SAME time
+    const teamOrderIds: string[] = [];
+    const byTeam = new Map<
+      string,
+      Array<{ team: Team; evaluator_id: string; locked?: boolean }>
+    >();
+    for (const item of assignments) {
+      if (!byTeam.has(item.team.id)) {
+        teamOrderIds.push(item.team.id);
+        byTeam.set(item.team.id, []);
+      }
+      byTeam.get(item.team.id)!.push(item);
+    }
+
+    const result: DraftSlot[] = [];
+    for (const tId of teamOrderIds) {
+      const teamGroup = byTeam.get(tId)!;
+      let panelCursor = baseStart;
+      for (const item of teamGroup) {
+        const c = perEvaluatorCursor.get(item.evaluator_id) ?? baseStart;
+        if (c > panelCursor) panelCursor = c;
+      }
+
+      const span = findNextValidSlot(panelCursor, duration, breakSpans, [], gap);
+
+      for (const item of teamGroup) {
+        const idx = perEvaluatorOrder.get(item.evaluator_id) ?? 0;
+        perEvaluatorOrder.set(item.evaluator_id, idx + 1);
+        const isAutoBreakAfterThis =
+          autoBreakEvery > 0 &&
+          autoBreakMinutes > 0 &&
+          (idx + 1) % autoBreakEvery === 0;
+        perEvaluatorCursor.set(
+          item.evaluator_id,
+          span.end + gap + (isAutoBreakAfterThis ? autoBreakMinutes : 0)
+        );
+        result.push(
+          buildDraftSlot(item.team, item.evaluator_id, item.locked, span, idx)
+        );
+      }
+    }
+    return result;
+  }
+
+  return assignments.map(({ team, evaluator_id, locked }) => {
     const idx = perEvaluatorOrder.get(evaluator_id) ?? 0;
     perEvaluatorOrder.set(evaluator_id, idx + 1);
 
@@ -197,60 +308,7 @@ export function recalculateDraftSlotTimes(
       span.end + gap + (isAutoBreakAfterThis ? autoBreakMinutes : 0)
     );
 
-    const teamOrg = getTeamCompareValue(team, conflictFieldKey);
-    const evaluatorOrg = (evaluator?.organization ?? "").trim();
-    const { conflict: orgMatch } = hasTeamEvaluatorConflict(
-      team,
-      evaluator,
-      conflictFieldKey
-    );
-
-    const warnings: string[] = [];
-    let hasConflict = false;
-
-    if (compareMode === "avoid" && orgMatch) {
-      hasConflict = true;
-      warnings.push(`Same ${conflictFieldKey || "Org"} conflict`);
-    } else if (compareMode === "require") {
-      const rule = evaluator ? getEffectiveEvaluatorRule(evaluator, options) : null;
-      const trackKeywords = rule?.preferredTracks || evaluatorOrg;
-      if (
-        teamOrg &&
-        trackKeywords &&
-        !organizationsMatch(teamOrg, trackKeywords) &&
-        !teamMatchesKeywords(team, trackKeywords, conflictFieldKey)
-      ) {
-        hasConflict = true;
-        warnings.push(`${conflictFieldKey || "Track"} mismatch`);
-      }
-    }
-
-    const rule = evaluator ? getEffectiveEvaluatorRule(evaluator, options) : null;
-    if (rule?.availableTo) {
-      const evEndMin = parseTimeToMinutes(rule.availableTo);
-      if (span.end > evEndMin) {
-        warnings.push(`Past judge limit (${rule.availableTo})`);
-      }
-    }
-    if (cutoffMin !== null && span.end > cutoffMin) {
-      warnings.push(`Past cutoff (${options.cutoffTime})`);
-    }
-
-    return {
-      team_id: team.id,
-      team_name: team.team_name,
-      project_title: team.project_title,
-      evaluator_id,
-      slot_date: slotDate,
-      start_time: formatMinutesToTime(span.start),
-      end_time: formatMinutesToTime(span.end),
-      sort_order: idx + 1,
-      team_org: teamOrg,
-      evaluator_org: evaluatorOrg,
-      has_conflict: hasConflict,
-      warnings,
-      locked,
-    };
+    return buildDraftSlot(team, evaluator_id, locked, span, idx);
   });
 }
 
@@ -308,29 +366,6 @@ export function generateEvenDraftSlots(
 
   const assignments: Array<{ team: Team; evaluator_id: string; locked?: boolean }> = [];
 
-  // 1. Honor pinned / locked assignments first
-  for (const pin of options?.pinnedAssignments ?? []) {
-    const team = teamById.get(pin.team_id);
-    if (!team || !evalIdSet.has(pin.evaluator_id)) continue;
-    const assigned = teamAssignedEvalIds.get(team.id)!;
-    if (assigned.has(pin.evaluator_id)) continue;
-    if (assigned.size >= judgesPerTeam) continue;
-
-    assigned.add(pin.evaluator_id);
-    counts.set(pin.evaluator_id, (counts.get(pin.evaluator_id) ?? 0) + 1);
-    advanceClockEstimate(pin.evaluator_id);
-    assignments.push({ team, evaluator_id: pin.evaluator_id, locked: true });
-  }
-
-  // 2. Build remaining judge-slot demands and sort more constrained teams first
-  const remainingDemands: Array<{ team: Team; slotOrdinal: number }> = [];
-  for (const t of teams) {
-    const alreadyCount = teamAssignedEvalIds.get(t.id)?.size ?? 0;
-    for (let k = alreadyCount; k < judgesPerTeam; k += 1) {
-      remainingDemands.push({ team: t, slotOrdinal: k });
-    }
-  }
-
   const scoreCandidate = (team: Team, ev: EvaluatorProfile): number => {
     const rule = rulesByEval.get(ev.id);
     const currentCount = counts.get(ev.id) ?? 0;
@@ -370,37 +405,137 @@ export function generateEvenDraftSlots(
     return penalty;
   };
 
-  // Assign teams with fewest ideal candidates first
-  remainingDemands.sort((a, b) => {
-    const aGood = evaluators.filter((ev) => scoreCandidate(a.team, ev) < 1000).length;
-    const bGood = evaluators.filter((ev) => scoreCandidate(b.team, ev) < 1000).length;
-    return aGood - bGood;
-  });
+  // Check if named Panel Groups should be used
+  const panelMap = new Map<string, EvaluatorProfile[]>();
+  let hasAnyNamedGroup = false;
+  for (const ev of evaluators) {
+    const g = (rulesByEval.get(ev.id)?.panelGroup ?? "").trim();
+    if (g) {
+      hasAnyNamedGroup = true;
+      const list = panelMap.get(g) ?? [];
+      list.push(ev);
+      panelMap.set(g, list);
+    } else {
+      panelMap.set(`__solo__${ev.id}`, [ev]);
+    }
+  }
 
-  let tieCursor = 0;
+  // 1. Honor pinned / locked assignments first
+  const maxPinsPerTeam =
+    options?.useEvaluatorGroups && hasAnyNamedGroup
+      ? evaluators.length
+      : judgesPerTeam;
+  for (const pin of options?.pinnedAssignments ?? []) {
+    const team = teamById.get(pin.team_id);
+    if (!team || !evalIdSet.has(pin.evaluator_id)) continue;
+    const assigned = teamAssignedEvalIds.get(team.id)!;
+    if (assigned.has(pin.evaluator_id)) continue;
+    if (assigned.size >= maxPinsPerTeam) continue;
 
-  for (const demand of remainingDemands) {
-    const usedForTeam = teamAssignedEvalIds.get(demand.team.id)!;
-    const candidates = evaluators.filter((ev) => !usedForTeam.has(ev.id));
-    if (candidates.length === 0) continue;
+    assigned.add(pin.evaluator_id);
+    counts.set(pin.evaluator_id, (counts.get(pin.evaluator_id) ?? 0) + 1);
+    advanceClockEstimate(pin.evaluator_id);
+    assignments.push({ team, evaluator_id: pin.evaluator_id, locked: true });
+  }
 
-    let best = candidates[tieCursor % candidates.length];
-    let bestScore = scoreCandidate(demand.team, best);
+  if (options?.useEvaluatorGroups && hasAnyNamedGroup) {
+    // Distribute teams across configured Panel Groups (every evaluator in the chosen group gets the team)
+    const panels = Array.from(panelMap.entries()).map(([key, members]) => ({
+      key,
+      members,
+    }));
+    const panelTeamCounts = new Map<string, number>(panels.map((p) => [p.key, 0]));
 
-    for (let offset = 1; offset < candidates.length; offset += 1) {
-      const cand = candidates[(tieCursor + offset) % candidates.length];
-      const candScore = scoreCandidate(demand.team, cand);
-      if (candScore < bestScore) {
-        best = cand;
-        bestScore = candScore;
+    const unscheduledTeams = teams.filter(
+      (t) => (teamAssignedEvalIds.get(t.id)?.size ?? 0) === 0
+    );
+
+    const scorePanel = (
+      team: Team,
+      panel: { key: string; members: EvaluatorProfile[] }
+    ) => {
+      const usedCount = panelTeamCounts.get(panel.key) ?? 0;
+      let total = usedCount * 20;
+      let memberSum = 0;
+      for (const m of panel.members) {
+        memberSum += scoreCandidate(team, m);
+      }
+      total += memberSum / Math.max(1, panel.members.length);
+      return total;
+    };
+
+    unscheduledTeams.sort((a, b) => {
+      const aGood = panels.filter((p) => scorePanel(a, p) < 1000).length;
+      const bGood = panels.filter((p) => scorePanel(b, p) < 1000).length;
+      return aGood - bGood;
+    });
+
+    let panelTie = 0;
+    for (const team of unscheduledTeams) {
+      let bestPanel = panels[panelTie % panels.length];
+      let bestScore = scorePanel(team, bestPanel);
+      for (let offset = 1; offset < panels.length; offset += 1) {
+        const cand = panels[(panelTie + offset) % panels.length];
+        const s = scorePanel(team, cand);
+        if (s < bestScore) {
+          bestPanel = cand;
+          bestScore = s;
+        }
+      }
+      panelTie = (panelTie + 1) % panels.length;
+      panelTeamCounts.set(bestPanel.key, (panelTeamCounts.get(bestPanel.key) ?? 0) + 1);
+
+      const usedForTeam = teamAssignedEvalIds.get(team.id)!;
+      for (const member of bestPanel.members) {
+        if (usedForTeam.has(member.id)) continue;
+        usedForTeam.add(member.id);
+        counts.set(member.id, (counts.get(member.id) ?? 0) + 1);
+        advanceClockEstimate(member.id);
+        assignments.push({ team, evaluator_id: member.id });
+      }
+    }
+  } else {
+    // 2. Build remaining judge-slot demands and sort more constrained teams first
+    const remainingDemands: Array<{ team: Team; slotOrdinal: number }> = [];
+    for (const t of teams) {
+      const alreadyCount = teamAssignedEvalIds.get(t.id)?.size ?? 0;
+      for (let k = alreadyCount; k < judgesPerTeam; k += 1) {
+        remainingDemands.push({ team: t, slotOrdinal: k });
       }
     }
 
-    tieCursor = (tieCursor + 1) % evaluators.length;
-    usedForTeam.add(best.id);
-    counts.set(best.id, (counts.get(best.id) ?? 0) + 1);
-    advanceClockEstimate(best.id);
-    assignments.push({ team: demand.team, evaluator_id: best.id });
+    // Assign teams with fewest ideal candidates first
+    remainingDemands.sort((a, b) => {
+      const aGood = evaluators.filter((ev) => scoreCandidate(a.team, ev) < 1000).length;
+      const bGood = evaluators.filter((ev) => scoreCandidate(b.team, ev) < 1000).length;
+      return aGood - bGood;
+    });
+
+    let tieCursor = 0;
+
+    for (const demand of remainingDemands) {
+      const usedForTeam = teamAssignedEvalIds.get(demand.team.id)!;
+      const candidates = evaluators.filter((ev) => !usedForTeam.has(ev.id));
+      if (candidates.length === 0) continue;
+
+      let best = candidates[tieCursor % candidates.length];
+      let bestScore = scoreCandidate(demand.team, best);
+
+      for (let offset = 1; offset < candidates.length; offset += 1) {
+        const cand = candidates[(tieCursor + offset) % candidates.length];
+        const candScore = scoreCandidate(demand.team, cand);
+        if (candScore < bestScore) {
+          best = cand;
+          bestScore = candScore;
+        }
+      }
+
+      tieCursor = (tieCursor + 1) % evaluators.length;
+      usedForTeam.add(best.id);
+      counts.set(best.id, (counts.get(best.id) ?? 0) + 1);
+      advanceClockEstimate(best.id);
+      assignments.push({ team: demand.team, evaluator_id: best.id });
+    }
   }
 
   // Order cleanly by team order (preserving pinned order + multi-judge pairs near each other)

@@ -83,6 +83,7 @@ export interface EvaluatorProfile {
   name: string;
   email: string;
   organization?: string;
+  panel_group?: string;
   specialty?: string;
   available_from?: string | null;
   available_to?: string | null;

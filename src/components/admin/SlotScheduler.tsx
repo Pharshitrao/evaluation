@@ -35,6 +35,7 @@ import type {
   BreakInterval,
   CompareRuleMode,
   EvaluatorScheduleRule,
+  PanelTimingMode,
   ParsedAiSchedulePlan,
 } from "@/lib/scheduling/scheduleTypes";
 import { ScheduleOptionsPanel } from "@/components/admin/ScheduleOptionsPanel";
@@ -99,12 +100,14 @@ export function SlotScheduler({
   );
   const [savingEvalMode, setSavingEvalMode] = useState(false);
 
-  // Optional scheduling toggles (each can be included or skipped by Admin)
+  const hasInitialGroups = (initialEvaluators ?? []).some((ev) =>
+    Boolean((ev.panel_group ?? "").trim())
+  );
   const [showAiAssistant, setShowAiAssistant] = useState(false);
   const [showBreaks, setShowBreaks] = useState(false);
   const [showCompareRule, setShowCompareRule] = useState(true);
   const [showEvaluatorRules, setShowEvaluatorRules] = useState(false);
-  const [showMultiJudge, setShowMultiJudge] = useState(false);
+  const [showMultiJudge, setShowMultiJudge] = useState(hasInitialGroups);
 
   const [breaks, setBreaks] = useState<BreakInterval[]>([]);
   const [autoBreakEvery, setAutoBreakEvery] = useState(0);
@@ -112,14 +115,23 @@ export function SlotScheduler({
   const [cutoffTime, setCutoffTime] = useState("");
   const [compareRuleMode, setCompareRuleMode] = useState<CompareRuleMode>("avoid");
   const [judgesPerTeam, setJudgesPerTeam] = useState(1);
+  const [panelTimingMode, setPanelTimingMode] = useState<PanelTimingMode>("together");
+  const [useEvaluatorGroups, setUseEvaluatorGroups] = useState(hasInitialGroups);
   const [evaluatorRules, setEvaluatorRules] = useState<
     Record<string, EvaluatorScheduleRule>
   >(() => {
     const map: Record<string, EvaluatorScheduleRule> = {};
     for (const ev of initialEvaluators ?? []) {
-      if (ev.available_from || ev.available_to || ev.max_teams || ev.specialty) {
+      if (
+        ev.panel_group ||
+        ev.available_from ||
+        ev.available_to ||
+        ev.max_teams ||
+        ev.specialty
+      ) {
         map[ev.id] = {
           evaluatorId: ev.id,
+          panelGroup: ev.panel_group ?? "",
           availableFrom: ev.available_from?.slice(0, 5) ?? "",
           availableTo: ev.available_to?.slice(0, 5) ?? "",
           maxTeams: ev.max_teams ?? null,
@@ -241,7 +253,9 @@ export function SlotScheduler({
       conflictFieldKey:
         event?.conflict_field_key || detectSuggestedCompareField(allTeams),
       judgesPerTeam: showMultiJudge ? judgesPerTeam : 1,
-      evaluatorRules: showEvaluatorRules ? evaluatorRules : undefined,
+      panelTimingMode: showMultiJudge ? panelTimingMode : "staggered",
+      useEvaluatorGroups: showMultiJudge && useEvaluatorGroups,
+      evaluatorRules,
       pinnedAssignments: pinnedSlots,
     }),
     [
@@ -254,11 +268,12 @@ export function SlotScheduler({
       evaluatorRules,
       event?.conflict_field_key,
       judgesPerTeam,
+      panelTimingMode,
       pinnedSlots,
       showBreaks,
       showCompareRule,
-      showEvaluatorRules,
       showMultiJudge,
+      useEvaluatorGroups,
     ]
   );
 
@@ -304,6 +319,7 @@ export function SlotScheduler({
         "Members",
         "Team Email",
         "Evaluator Name",
+        "Panel / Group",
         "Evaluator Org",
         "Evaluator Email",
         "Meeting Link",
@@ -315,6 +331,10 @@ export function SlotScheduler({
       const rows = source.map((slot, idx) => {
         const team = teamMap.get(slot.team_id);
         const evaluator = evaluatorMap.get(slot.evaluator_id);
+        const panelGroup =
+          evaluatorRules[slot.evaluator_id]?.panelGroup ??
+          evaluator?.panel_group ??
+          "";
         const teamOrg = team
           ? getTeamCompareValue(
               team,
@@ -330,6 +350,7 @@ export function SlotScheduler({
           team?.members ?? "",
           team?.email ?? "",
           evaluator?.name ?? "",
+          panelGroup,
           evaluator?.organization ?? "",
           evaluator?.email ?? "",
           evaluator?.meeting_link ?? "",
@@ -361,6 +382,7 @@ export function SlotScheduler({
     [
       allTeams,
       evaluatorMap,
+      evaluatorRules,
       event?.conflict_field_key,
       event?.name,
       resolvedCompareField,
@@ -475,6 +497,7 @@ export function SlotScheduler({
               id: ev.id,
               name: ev.name,
               organization: ev.organization ?? "",
+              panelGroup: rule.panelGroup ?? ev.panel_group ?? "",
               meetingLink: ev.meeting_link,
               specialty: rule.preferredTracks ?? "",
               availableFrom: rule.availableFrom ?? "",
@@ -488,11 +511,11 @@ export function SlotScheduler({
           }
         })
       );
-      setSuccess("Saved evaluator availability & track defaults for future rounds!");
+      setSuccess("Saved evaluator panel groups, availability & track defaults!");
     } catch (err) {
       setError(
         err instanceof Error
-          ? `${err.message} (Make sure supabase/08_advanced_scheduling.sql is run if saving availability columns.)`
+          ? `${err.message} (Make sure supabase/10_evaluator_groups.sql is run if saving panel groups or availability columns.)`
           : "Could not save defaults."
       );
     } finally {
@@ -596,6 +619,16 @@ export function SlotScheduler({
       return;
     }
 
+    const teamPanelMeetMap = new Map<string, string>();
+    if (evaluationMode === "online" && showMultiJudge && panelTimingMode === "together") {
+      for (const s of draftSlots) {
+        if (!teamPanelMeetMap.has(s.team_id)) {
+          const link = (evaluatorMap.get(s.evaluator_id)?.meeting_link ?? "").trim();
+          if (link) teamPanelMeetMap.set(s.team_id, link);
+        }
+      }
+    }
+
     const payload = draftSlots.map((slot) => ({
       event_id: eventId,
       round_number: selectedRound,
@@ -606,7 +639,9 @@ export function SlotScheduler({
       end_time: slot.end_time,
       meeting_link:
         evaluationMode === "online"
-          ? evaluatorMap.get(slot.evaluator_id)?.meeting_link ?? ""
+          ? evaluatorMap.get(slot.evaluator_id)?.meeting_link ||
+            teamPanelMeetMap.get(slot.team_id) ||
+            ""
           : "",
       sort_order: slot.sort_order,
     }));
@@ -627,11 +662,16 @@ export function SlotScheduler({
       setError(
         insertErr.message.includes("slots_event_round_team_key") ||
           insertErr.message.includes("slots_event_id_team_id_key")
-          ? "To confirm multi-judge (2+ evaluators per team) slots, run supabase/08_advanced_scheduling.sql in Supabase SQL Editor first."
+          ? "To confirm multi-judge / 3-evaluator panel slots for the same team, run supabase/10_evaluator_groups.sql in Supabase SQL Editor first."
           : insertErr.message
       );
     } else {
-      const activeJudgesPerTeam = showMultiJudge ? judgesPerTeam : 1;
+      const countsByTeam = new Map<string, number>();
+      for (const s of draftSlots) {
+        countsByTeam.set(s.team_id, (countsByTeam.get(s.team_id) ?? 0) + 1);
+      }
+      const maxTeamJudges = Math.max(1, ...Array.from(countsByTeam.values()));
+      const activeJudgesPerTeam = showMultiJudge ? maxTeamJudges : 1;
       await supabase
         .from("event_rounds")
         .update({ judges_per_team: activeJudgesPerTeam })
@@ -915,6 +955,10 @@ export function SlotScheduler({
           setCompareRuleMode={setCompareRuleMode}
           judgesPerTeam={judgesPerTeam}
           setJudgesPerTeam={setJudgesPerTeam}
+          panelTimingMode={panelTimingMode}
+          setPanelTimingMode={setPanelTimingMode}
+          useEvaluatorGroups={useEvaluatorGroups}
+          setUseEvaluatorGroups={setUseEvaluatorGroups}
           evaluatorRules={evaluatorRules}
           setEvaluatorRules={setEvaluatorRules}
           onApplyAiPlan={handleApplyAiPlan}
@@ -1134,6 +1178,11 @@ export function SlotScheduler({
                               </option>
                             ))}
                           </select>
+                          {slot.panel_group && (
+                            <span className="inline-flex items-center rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-bold text-purple-800 dark:bg-purple-950/70 dark:text-purple-300">
+                              {slot.panel_group}
+                            </span>
+                          )}
                           {slot.warnings.map((w) => (
                             <span
                               key={w}
@@ -1278,6 +1327,11 @@ export function SlotScheduler({
                               </option>
                             ))}
                           </select>
+                          {assignedEval?.panel_group && (
+                            <span className="inline-flex items-center rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-bold text-purple-800 dark:bg-purple-950/70 dark:text-purple-300">
+                              {assignedEval.panel_group}
+                            </span>
+                          )}
                           {conflictInfo.conflict && (
                             <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
                               <AlertTriangle className="h-3 w-3" />

@@ -172,6 +172,7 @@ create table if not exists public.evaluators (
   name text not null,
   email text not null,
   organization text not null default '',
+  panel_group text not null default '',
   specialty text not null default '',
   available_from time,
   available_to time,

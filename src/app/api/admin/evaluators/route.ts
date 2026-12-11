@@ -32,6 +32,7 @@ export async function POST(request: Request) {
     const email = String(body.email ?? "").trim().toLowerCase();
     const password = String(body.password ?? "");
     const organization = String(body.organization ?? "").trim();
+    const panelGroup = String(body.panelGroup ?? "").trim();
     const meetingLink = String(body.meetingLink ?? "").trim();
 
     if (!eventId || !name || !email || password.length < 6) {
@@ -103,12 +104,27 @@ export async function POST(request: Request) {
     if (organization) {
       insertPayload.organization = organization;
     }
+    if (panelGroup) {
+      insertPayload.panel_group = panelGroup;
+    }
 
-    const { data: inserted, error: insertErr } = await adminClient
+    let { data: inserted, error: insertErr } = await adminClient
       .from("evaluators")
       .insert(insertPayload)
       .select("*")
       .single();
+
+    if (insertErr && insertErr.message.includes("panel_group")) {
+      const retryPayload = { ...insertPayload };
+      delete retryPayload.panel_group;
+      const retry = await adminClient
+        .from("evaluators")
+        .insert(retryPayload)
+        .select("*")
+        .single();
+      inserted = retry.data;
+      insertErr = retry.error;
+    }
 
     if (insertErr && insertErr.message.includes("organization")) {
       return NextResponse.json(
@@ -144,6 +160,7 @@ export async function PATCH(request: Request) {
     const id = String(body.id ?? "").trim();
     const name = String(body.name ?? "").trim();
     const organization = String(body.organization ?? "").trim();
+    const panelGroup = String(body.panelGroup ?? "").trim();
     const meetingLink = String(body.meetingLink ?? "").trim();
 
     if (!id || !name) {
@@ -160,6 +177,9 @@ export async function PATCH(request: Request) {
       organization,
     };
 
+    if (body.panelGroup !== undefined) {
+      updatePayload.panel_group = panelGroup;
+    }
     if (body.specialty !== undefined) {
       updatePayload.specialty = String(body.specialty ?? "").trim();
     }
@@ -189,6 +209,7 @@ export async function PATCH(request: Request) {
     if (
       error &&
       (error.message.includes("organization") ||
+        error.message.includes("panel_group") ||
         error.message.includes("specialty") ||
         error.message.includes("available_from") ||
         error.message.includes("max_teams"))

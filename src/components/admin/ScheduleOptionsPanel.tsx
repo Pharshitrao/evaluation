@@ -18,6 +18,7 @@ import type {
   BreakInterval,
   CompareRuleMode,
   EvaluatorScheduleRule,
+  PanelTimingMode,
   ParsedAiSchedulePlan,
 } from "@/lib/scheduling/scheduleTypes";
 
@@ -51,6 +52,10 @@ interface ScheduleOptionsPanelProps {
   setCompareRuleMode: (m: CompareRuleMode) => void;
   judgesPerTeam: number;
   setJudgesPerTeam: (n: number) => void;
+  panelTimingMode: PanelTimingMode;
+  setPanelTimingMode: (m: PanelTimingMode) => void;
+  useEvaluatorGroups: boolean;
+  setUseEvaluatorGroups: (v: boolean) => void;
   evaluatorRules: Record<string, EvaluatorScheduleRule>;
   setEvaluatorRules: React.Dispatch<
     React.SetStateAction<Record<string, EvaluatorScheduleRule>>
@@ -98,6 +103,10 @@ export function ScheduleOptionsPanel({
   setCompareRuleMode,
   judgesPerTeam,
   setJudgesPerTeam,
+  panelTimingMode,
+  setPanelTimingMode,
+  useEvaluatorGroups,
+  setUseEvaluatorGroups,
   evaluatorRules,
   setEvaluatorRules,
   onApplyAiPlan,
@@ -179,6 +188,36 @@ export function ScheduleOptionsPanel({
   const evaluatorsWithOrg = evaluators.filter(
     (ev) => (ev.organization ?? "").trim() !== ""
   ).length;
+
+  const detectedPanels = (() => {
+    const map = new Map<string, number>();
+    for (const ev of evaluators) {
+      const g = (evaluatorRules[ev.id]?.panelGroup ?? ev.panel_group ?? "").trim();
+      if (g) map.set(g, (map.get(g) ?? 0) + 1);
+    }
+    return Array.from(map.entries());
+  })();
+
+  const handleQuickAssignGroups = (size: number) => {
+    setEvaluatorRules((prev) => {
+      const next = { ...prev };
+      evaluators.forEach((ev, idx) => {
+        next[ev.id] = {
+          ...(next[ev.id] ?? {}),
+          panelGroup: size > 0 ? `Panel ${Math.floor(idx / size) + 1}` : "",
+          evaluatorId: ev.id,
+        };
+      });
+      return next;
+    });
+    if (size > 0) {
+      setUseEvaluatorGroups(true);
+      setJudgesPerTeam(size);
+      setPanelTimingMode("together");
+    } else {
+      setUseEvaluatorGroups(false);
+    }
+  };
 
   return (
     <div className="mt-5 space-y-4 border-t border-slate-100 pt-4 dark:border-slate-800">
@@ -509,15 +548,26 @@ export function ScheduleOptionsPanel({
                   : ""}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onSaveEvaluatorDefaults}
-              disabled={savingDefaults}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-            >
-              <Save className="h-3.5 w-3.5" />
-              {savingDefaults ? "Saving..." : "Save Defaults"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {evaluators.length >= 3 && (
+                <button
+                  type="button"
+                  onClick={() => handleQuickAssignGroups(3)}
+                  className="rounded-lg border border-purple-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-purple-700 hover:bg-purple-50 dark:border-purple-800 dark:bg-slate-900 dark:text-purple-300"
+                >
+                  Group in 3s
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onSaveEvaluatorDefaults}
+                disabled={savingDefaults}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {savingDefaults ? "Saving..." : "Save Defaults"}
+              </button>
+            </div>
           </div>
 
           <div className="overflow-x-auto rounded-lg border border-blue-200 bg-white dark:border-slate-800 dark:bg-slate-900">
@@ -525,6 +575,7 @@ export function ScheduleOptionsPanel({
               <thead className="border-b border-slate-200 bg-slate-50 uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-950">
                 <tr>
                   <th className="px-3 py-2">Evaluator</th>
+                  <th className="px-3 py-2">Panel / Group</th>
                   <th className="px-3 py-2">From</th>
                   <th className="px-3 py-2">To</th>
                   <th className="px-3 py-2">Max Teams</th>
@@ -535,6 +586,7 @@ export function ScheduleOptionsPanel({
                 {evaluators.map((ev) => {
                   const rule = evaluatorRules[ev.id] ?? {
                     evaluatorId: ev.id,
+                    panelGroup: ev.panel_group ?? "",
                     availableFrom: ev.available_from?.slice(0, 5) ?? "",
                     availableTo: ev.available_to?.slice(0, 5) ?? "",
                     maxTeams: ev.max_teams ?? null,
@@ -549,6 +601,17 @@ export function ScheduleOptionsPanel({
                             {ev.organization}
                           </span>
                         ) : null}
+                      </td>
+                      <td className="px-3 py-2">
+                        <input
+                          type="text"
+                          value={rule.panelGroup ?? ev.panel_group ?? ""}
+                          onChange={(e) =>
+                            updateJudgeRule(ev.id, { panelGroup: e.target.value })
+                          }
+                          placeholder="e.g. Panel 1"
+                          className="w-28 rounded border border-slate-300 bg-white px-2 py-1 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                        />
                       </td>
                       <td className="px-3 py-2">
                         <input
@@ -606,25 +669,34 @@ export function ScheduleOptionsPanel({
 
       {/* 5. Multi-Judge / Panel Mode */}
       {showMultiJudge && (
-        <div className="rounded-xl border border-purple-200 bg-purple-50/50 p-4 dark:border-purple-900/50 dark:bg-purple-950/20">
+        <div className="space-y-4 rounded-xl border border-purple-200 bg-purple-50/50 p-4 dark:border-purple-900/50 dark:bg-purple-950/20">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wide text-purple-800 dark:text-purple-300">
                 <Users className="h-4 w-4" />
-                Multi-Judge / Panel Mode (Optional per Round)
+                Multi-Judge / Panel Group Mode (3+ Evaluators per Team)
               </h4>
               <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300">
-                Assign multiple distinct judges to each team (no overlapping slot times),
-                and average their scores on the Results leaderboard.
+                Every evaluator keeps their own separate login &amp; scoring sheet, and
+                scores are averaged on Results.
               </p>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {evaluators.length >= 3 && (
+                <button
+                  type="button"
+                  onClick={() => handleQuickAssignGroups(3)}
+                  className="rounded-lg border border-purple-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-purple-700 hover:bg-purple-50 dark:border-purple-800 dark:bg-slate-900 dark:text-purple-300"
+                >
+                  Auto-Group into Panels of 3
+                </button>
+              )}
               <label
                 htmlFor="judges-per-team-select"
                 className="text-xs font-semibold text-slate-700 dark:text-slate-200"
               >
-                Judges per Team:
+                Evaluators per Team:
               </label>
               <input
                 id="judges-per-team-select"
@@ -640,9 +712,68 @@ export function ScheduleOptionsPanel({
                     )
                   )
                 }
-                className="w-20 rounded-lg border border-purple-300 bg-white px-2.5 py-1.5 text-center text-sm font-bold dark:border-purple-800 dark:bg-slate-950 dark:text-white"
+                className="w-16 rounded-lg border border-purple-300 bg-white px-2.5 py-1.5 text-center text-sm font-bold dark:border-purple-800 dark:bg-slate-950 dark:text-white"
               />
             </div>
+          </div>
+
+          {/* Group Mode Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-purple-200/80 bg-white/80 p-3 dark:border-purple-900/50 dark:bg-slate-900/80">
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+              <input
+                type="checkbox"
+                checked={useEvaluatorGroups}
+                onChange={(e) => setUseEvaluatorGroups(e.target.checked)}
+                className="h-4 w-4 rounded accent-purple-600"
+              />
+              Assign teams using Panel Groups
+            </label>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              {detectedPanels.length > 0
+                ? `Active groups: ${detectedPanels
+                    .map(([g, c]) => `${g} (${c})`)
+                    .join(" · ")}`
+                : "No panel group names set — click Auto-Group above or set groups on Evaluators page."}
+            </span>
+          </div>
+
+          {/* Timing Mode: Panel Together vs Separate Visits */}
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => setPanelTimingMode("together")}
+              className={`rounded-xl border-2 p-3 text-left transition ${
+                panelTimingMode === "together"
+                  ? "border-purple-600 bg-white dark:border-purple-500 dark:bg-slate-900"
+                  : "border-slate-200 bg-white/60 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950"
+              }`}
+            >
+              <p className="text-xs font-bold text-slate-900 dark:text-white">
+                Panel Together (Same Time Slot)
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+                All evaluators assigned to a team get the exact same slot time (e.g. 3
+                judges evaluate together in 1 panel at 10:00–10:15).
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPanelTimingMode("staggered")}
+              className={`rounded-xl border-2 p-3 text-left transition ${
+                panelTimingMode === "staggered"
+                  ? "border-purple-600 bg-white dark:border-purple-500 dark:bg-slate-900"
+                  : "border-slate-200 bg-white/60 hover:border-slate-300 dark:border-slate-800 dark:bg-slate-950"
+              }`}
+            >
+              <p className="text-xs font-bold text-slate-900 dark:text-white">
+                Separate Visits (Staggered Times)
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+                Team meets each evaluator one-by-one in non-overlapping time slots (e.g.
+                10:00, 10:15, 10:30).
+              </p>
+            </button>
           </div>
         </div>
       )}

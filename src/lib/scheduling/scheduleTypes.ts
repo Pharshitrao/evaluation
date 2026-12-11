@@ -1,5 +1,7 @@
 export type CompareRuleMode = "off" | "avoid" | "require";
 
+export type PanelTimingMode = "together" | "staggered";
+
 export interface BreakInterval {
   id: string;
   label: string;
@@ -9,6 +11,7 @@ export interface BreakInterval {
 
 export interface EvaluatorScheduleRule {
   evaluatorId: string;
+  panelGroup?: string; // e.g. "Panel 1", "Group A"
   availableFrom?: string; // HH:MM or ""
   availableTo?: string; // HH:MM or ""
   maxTeams?: number | null;
@@ -23,6 +26,8 @@ export interface ScheduleOptionsConfig {
   compareRuleMode?: CompareRuleMode;
   conflictFieldKey?: string;
   judgesPerTeam?: number;
+  panelTimingMode?: PanelTimingMode;
+  useEvaluatorGroups?: boolean;
   evaluatorRules?: Record<string, EvaluatorScheduleRule>;
   pinnedAssignments?: Array<{ team_id: string; evaluator_id: string }>;
 }
