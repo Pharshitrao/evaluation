@@ -67,16 +67,25 @@ export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   if (pathname.startsWith("/admin") && !authenticated) {
-    return NextResponse.redirect(new URL("/login/admin", request.url));
+    const redirectRes = NextResponse.redirect(new URL("/login/admin", request.url));
+    redirectRes.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    return redirectRes;
   }
 
   if (pathname.startsWith("/evaluator") && !authenticated) {
-    return NextResponse.redirect(new URL("/login/evaluator", request.url));
+    const redirectRes = NextResponse.redirect(new URL("/login/evaluator", request.url));
+    redirectRes.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, private");
+    return redirectRes;
   }
+
+  // Prevent browser Back-Forward Cache (BFCache) on protected & auth pages
+  response.headers.set("Cache-Control", "no-store, no-cache, must-revalidate, private");
+  response.headers.set("Pragma", "no-cache");
+  response.headers.set("Expires", "0");
 
   return response;
 }
 
 export const config = {
-  matcher: ["/admin/:path*", "/evaluator/:path*"],
+  matcher: ["/admin/:path*", "/evaluator/:path*", "/login/:path*"],
 };

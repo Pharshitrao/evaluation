@@ -13,6 +13,7 @@ import {
   Loader2,
   Lock,
   Mail,
+  MapPin,
   Users,
   Video,
 } from "lucide-react";
@@ -21,6 +22,7 @@ import { ErrorBanner } from "@/components/ui/StatusBanner";
 import { VoiceFeedbackBox } from "@/components/evaluator/VoiceFeedbackBox";
 import type {
   EvaluationCriterion,
+  EvaluationMode,
   RubricBand,
   ScoringMode,
   Team,
@@ -31,6 +33,7 @@ interface EvaluationSheetProps {
   eventId: string;
   roundNumber: number;
   eventName: string;
+  evaluationMode?: EvaluationMode;
   scoringMode: ScoringMode;
   rubricTitle: string;
   rubricBands: RubricBand[];
@@ -58,6 +61,7 @@ export function EvaluationSheet({
   eventId,
   roundNumber,
   eventName,
+  evaluationMode = "offline",
   scoringMode,
   rubricTitle,
   rubricBands,
@@ -379,19 +383,27 @@ export function EvaluationSheet({
             </p>
           </div>
 
-          {meetingLink ? (
-            <a
-              href={meetingLink}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700"
-            >
-              <Video className="h-4 w-4" />
-              Join Online Meeting
-            </a>
+          {evaluationMode === "online" ? (
+            meetingLink ? (
+              <a
+                href={meetingLink}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-5 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-emerald-700"
+              >
+                <Video className="h-4 w-4" />
+                Join Google Meet
+              </a>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-medium text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300">
+                <Video className="h-3.5 w-3.5" />
+                Online Evaluation · Google Meet link pending
+              </span>
+            )
           ) : (
-            <span className="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs text-slate-500 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400">
-              No meeting link configured
+            <span className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs font-medium text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+              <MapPin className="h-3.5 w-3.5" />
+              Offline / In-Person Evaluation
             </span>
           )}
         </div>

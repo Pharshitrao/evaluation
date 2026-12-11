@@ -7,12 +7,15 @@ import {
   CalendarClock,
   Check,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   Lock,
+  MapPin,
   Save,
   ShieldCheck,
   Sparkles,
   Unlock,
+  Video,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { downloadCsvFile } from "@/lib/export/csv";
@@ -40,7 +43,13 @@ import {
   LoadingSpinner,
   SuccessBanner,
 } from "@/components/ui/StatusBanner";
-import type { EvaluatorProfile, HackathonEvent, Slot, Team } from "@/types/database";
+import type {
+  EvaluationMode,
+  EvaluatorProfile,
+  HackathonEvent,
+  Slot,
+  Team,
+} from "@/types/database";
 
 /**
  * Admin slot scheduler per round: filters to qualified teams, previews even split, downloads slot sheets, and saves slots.
@@ -85,6 +94,10 @@ export function SlotScheduler({
     initialEvent?.minutes_per_team ?? 10
   );
   const [gapMinutes, setGapMinutes] = useState(initialEvent?.gap_minutes ?? 2);
+  const [evaluationMode, setEvaluationMode] = useState<EvaluationMode>(
+    initialEvent?.evaluation_mode ?? "offline"
+  );
+  const [savingEvalMode, setSavingEvalMode] = useState(false);
 
   // Optional scheduling toggles (each can be included or skipped by Admin)
   const [showAiAssistant, setShowAiAssistant] = useState(false);
@@ -591,10 +604,24 @@ export function SlotScheduler({
       slot_date: slot.slot_date,
       start_time: slot.start_time,
       end_time: slot.end_time,
+      meeting_link:
+        evaluationMode === "online"
+          ? evaluatorMap.get(slot.evaluator_id)?.meeting_link ?? ""
+          : "",
       sort_order: slot.sort_order,
     }));
 
-    const { error: insertErr } = await supabase.from("slots").insert(payload);
+    let { error: insertErr } = await supabase.from("slots").insert(payload);
+
+    if (insertErr && /meeting_link/i.test(insertErr.message)) {
+      const fallbackPayload = payload.map((item) => {
+        const copy = { ...item };
+        delete (copy as { meeting_link?: string }).meeting_link;
+        return copy;
+      });
+      const retry = await supabase.from("slots").insert(fallbackPayload);
+      insertErr = retry.error;
+    }
 
     if (insertErr) {
       setError(
@@ -621,21 +648,65 @@ export function SlotScheduler({
     setSaving(false);
   };
 
+  const handleToggleEvaluationMode = async (mode: EvaluationMode) => {
+    setEvaluationMode(mode);
+    setSavingEvalMode(true);
+    setError(null);
+
+    const supabase = createClient();
+    const { error: updateErr } = await supabase
+      .from("events")
+      .update({ evaluation_mode: mode })
+      .eq("id", eventId);
+
+    if (updateErr) {
+      if (/evaluation_mode/i.test(updateErr.message)) {
+        setError(
+          "Run supabase/09_evaluation_mode.sql in Supabase SQL Editor to save Online (Google Meet) vs Offline mode."
+        );
+      } else {
+        setError(updateErr.message);
+      }
+    } else {
+      setEvent((prev) => (prev ? { ...prev, evaluation_mode: mode } : prev));
+      setSuccess(
+        mode === "online"
+          ? "Switched to Online Evaluation — Google Meet links are now enabled for slots and evaluators."
+          : "Switched to Offline (In-Person) Evaluation."
+      );
+    }
+    setSavingEvalMode(false);
+  };
+
   const handleSaveManualSlot = async (slot: Slot) => {
     setUpdatingSlotId(slot.id);
     setError(null);
     setSuccess(null);
 
     const supabase = createClient();
-    const { error: updateErr } = await supabase
+    let { error: updateErr } = await supabase
       .from("slots")
       .update({
         evaluator_id: slot.evaluator_id,
         slot_date: slot.slot_date,
         start_time: slot.start_time,
         end_time: slot.end_time,
+        meeting_link: slot.meeting_link ?? "",
       })
       .eq("id", slot.id);
+
+    if (updateErr && /meeting_link/i.test(updateErr.message)) {
+      const retry = await supabase
+        .from("slots")
+        .update({
+          evaluator_id: slot.evaluator_id,
+          slot_date: slot.slot_date,
+          start_time: slot.start_time,
+          end_time: slot.end_time,
+        })
+        .eq("id", slot.id);
+      updateErr = retry.error;
+    }
 
     if (updateErr) {
       setError(updateErr.message);
@@ -687,15 +758,52 @@ export function SlotScheduler({
         </div>
       )}
 
-      <div>
-        <h2 className="text-xl font-bold text-slate-900 dark:text-white">
-          Slot Scheduler — {event?.name} (Round {selectedRound})
-        </h2>
-        <p className="text-sm text-slate-600 dark:text-slate-300">
-          {qualifiedTeams.length} qualified teams for Round {selectedRound} ·{" "}
-          {evaluators.length} evaluators. Divide teams evenly, adjust before confirming,
-          and download slot schedules for teams.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white">
+            Slot Scheduler — {event?.name} (Round {selectedRound})
+          </h2>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            {qualifiedTeams.length} qualified teams for Round {selectedRound} ·{" "}
+            {evaluators.length} evaluators. Divide teams evenly, adjust before confirming,
+            and download slot schedules for teams.
+          </p>
+        </div>
+
+        {/* Online vs Offline Evaluation Mode Switch */}
+        <div className="flex flex-col items-start gap-1 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <span className="px-1 text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            Evaluation Mode
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={savingEvalMode}
+              onClick={() => handleToggleEvaluationMode("offline")}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                evaluationMode === "offline"
+                  ? "bg-indigo-600 text-white shadow-xs"
+                  : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              }`}
+            >
+              <MapPin className="h-3.5 w-3.5" />
+              Offline
+            </button>
+            <button
+              type="button"
+              disabled={savingEvalMode}
+              onClick={() => handleToggleEvaluationMode("online")}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                evaluationMode === "online"
+                  ? "bg-emerald-600 text-white shadow-xs"
+                  : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+              }`}
+            >
+              <Video className="h-3.5 w-3.5" />
+              Online (Google Meet)
+            </button>
+          </div>
+        </div>
       </div>
 
       {selectedRound > 1 && qualifiedTeams.length === 0 && (
@@ -1111,6 +1219,9 @@ export function SlotScheduler({
                   <th className="px-4 py-3">Date</th>
                   <th className="px-4 py-3">Start</th>
                   <th className="px-4 py-3">End</th>
+                  {evaluationMode === "online" && (
+                    <th className="px-4 py-3">Google Meet</th>
+                  )}
                   <th className="px-4 py-3 text-right">Save</th>
                 </tr>
               </thead>
@@ -1223,6 +1334,52 @@ export function SlotScheduler({
                           className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                         />
                       </td>
+                      {evaluationMode === "online" && (
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="url"
+                              value={
+                                slot.meeting_link ?? assignedEval?.meeting_link ?? ""
+                              }
+                              onChange={(e) =>
+                                setAllSavedSlots((prev) =>
+                                  prev.map((s) =>
+                                    s.id === slot.id
+                                      ? { ...s, meeting_link: e.target.value }
+                                      : s
+                                  )
+                                )
+                              }
+                              placeholder="https://meet.google.com/..."
+                              className="w-40 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                            />
+                            {(slot.meeting_link || assignedEval?.meeting_link) ? (
+                              <a
+                                href={slot.meeting_link || assignedEval?.meeting_link}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="Open Google Meet"
+                                className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300"
+                              >
+                                <Video className="h-3 w-3" />
+                                Join
+                              </a>
+                            ) : (
+                              <a
+                                href="https://meet.google.com/new"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title="Create new Google Meet"
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-300"
+                              >
+                                <ExternalLink className="h-3 w-3" />
+                                New
+                              </a>
+                            )}
+                          </div>
+                        </td>
+                      )}
                       <td className="px-4 py-3 text-right">
                         <button
                           type="button"

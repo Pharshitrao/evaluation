@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { EvaluationSheet } from "@/components/evaluator/EvaluationSheet";
 import type {
   EvaluationCriterion,
+  EvaluationMode,
   EventRound,
   RubricBand,
   ScoringMode,
@@ -41,7 +42,7 @@ export default async function EvaluateSlotPage({
   const [eventRes, roundRes, teamRes, criteriaRes, evalRes] = await Promise.all([
     supabase
       .from("events")
-      .select("id, name, current_round, scoring_mode, rubric_title, rubric_bands")
+      .select("*")
       .eq("id", slot.event_id)
       .single(),
     supabase
@@ -94,6 +95,15 @@ export default async function EvaluateSlotPage({
     ? ([...rawBands] as RubricBand[]).sort((a, b) => a.sort_order - b.sort_order)
     : [];
 
+  const evaluationMode: EvaluationMode =
+    (eventRes.data as { evaluation_mode?: EvaluationMode }).evaluation_mode ===
+    "online"
+      ? "online"
+      : "offline";
+
+  const resolvedMeetingLink =
+    (slot as { meeting_link?: string }).meeting_link || evaluator.meeting_link || "";
+
   return (
     <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
       <EvaluationSheet
@@ -101,11 +111,12 @@ export default async function EvaluateSlotPage({
         eventId={slot.event_id}
         roundNumber={roundNumber}
         eventName={eventRes.data.name}
+        evaluationMode={evaluationMode}
         scoringMode={scoringMode}
         rubricTitle={roundCfg?.rubric_title ?? eventRes.data.rubric_title ?? ""}
         rubricBands={rubricBands}
         evaluatorId={evaluator.id}
-        meetingLink={evaluator.meeting_link}
+        meetingLink={resolvedMeetingLink}
         slotDate={slot.slot_date}
         startTime={slot.start_time}
         endTime={slot.end_time}

@@ -1,7 +1,6 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { Loader2, Lock, Mail, ShieldCheck, Users } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
@@ -16,7 +15,6 @@ interface LoginFormProps {
  * Shared role-aware login form that signs in via Supabase Auth and checks admin/evaluator table membership.
  */
 export function LoginForm({ role }: LoginFormProps) {
-  const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -58,8 +56,7 @@ export function LoginForm({ role }: LoginFormProps) {
           return;
         }
 
-        router.push("/admin");
-        router.refresh();
+        window.location.replace("/admin");
       } else {
         const { data: evaluatorRow, error: evalErr } = await supabase
           .from("evaluators")
@@ -77,8 +74,7 @@ export function LoginForm({ role }: LoginFormProps) {
           return;
         }
 
-        router.push("/evaluator/slots");
-        router.refresh();
+        window.location.replace("/evaluator/slots");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to sign in.");

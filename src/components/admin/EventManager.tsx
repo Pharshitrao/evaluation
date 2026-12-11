@@ -7,9 +7,11 @@ import {
   Calendar,
   Clock,
   FolderOpen,
+  MapPin,
   Plus,
   RotateCcw,
   Trash2,
+  Video,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -17,7 +19,7 @@ import {
   LoadingSpinner,
   SuccessBanner,
 } from "@/components/ui/StatusBanner";
-import type { HackathonEvent } from "@/types/database";
+import type { EvaluationMode, HackathonEvent } from "@/types/database";
 
 const MAX_ACTIVE_EVENTS = 3;
 
@@ -48,6 +50,7 @@ export function EventManager({
   const [minutesPerTeam, setMinutesPerTeam] = useState(10);
   const [gapMinutes, setGapMinutes] = useState(2);
   const [totalRounds, setTotalRounds] = useState(1);
+  const [evaluationMode, setEvaluationMode] = useState<EvaluationMode>("offline");
 
   const loadEvents = useCallback(async (withSpinner = false) => {
     if (withSpinner) setLoading(true);
@@ -104,7 +107,7 @@ export function EventManager({
     setSuccess(null);
 
     const supabase = createClient();
-    const { error: insertErr } = await supabase.from("events").insert({
+    const basePayload = {
       name: name.trim(),
       description: description.trim() || null,
       event_date: eventDate || null,
@@ -115,7 +118,20 @@ export function EventManager({
       current_round: 1,
       status: "active",
       created_by: adminUserId,
+    };
+
+    let { error: insertErr } = await supabase.from("events").insert({
+      ...basePayload,
+      evaluation_mode: evaluationMode,
     });
+
+    let schemaNote = "";
+    if (insertErr && /evaluation_mode/i.test(insertErr.message)) {
+      const retry = await supabase.from("events").insert(basePayload);
+      insertErr = retry.error;
+      schemaNote =
+        " (Run supabase/09_evaluation_mode.sql in Supabase SQL Editor to save Online/Offline mode.)";
+    }
 
     if (insertErr) {
       setError(insertErr.message);
@@ -123,8 +139,9 @@ export function EventManager({
       setName("");
       setDescription("");
       setTotalRounds(1);
+      setEvaluationMode("offline");
       setSuccess(
-        "Event created! Open it below to configure criteria, participants, evaluators, and rounds."
+        `Event created! Open it below to configure criteria, participants, evaluators, and rounds.${schemaNote}`
       );
       await loadEvents();
     }
@@ -317,6 +334,47 @@ export function EventManager({
           </div>
 
           <div className="sm:col-span-2">
+            <span className="block text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
+              Will this evaluation be Online or Offline?
+            </span>
+            <div className="mt-1.5 grid gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                disabled={!canCreateMore || saving}
+                onClick={() => setEvaluationMode("offline")}
+                className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-left text-xs transition ${
+                  evaluationMode === "offline"
+                    ? "border-indigo-500 bg-indigo-50 text-indigo-800 ring-2 ring-indigo-500/20 dark:bg-indigo-950/60 dark:text-indigo-200"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
+                }`}
+              >
+                <MapPin className="h-4 w-4 shrink-0" />
+                <div>
+                  <p className="font-bold">Offline (In-Person)</p>
+                  <p className="text-[11px] opacity-80">On-site judging without Google Meet links</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                disabled={!canCreateMore || saving}
+                onClick={() => setEvaluationMode("online")}
+                className={`flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-left text-xs transition ${
+                  evaluationMode === "online"
+                    ? "border-emerald-500 bg-emerald-50 text-emerald-800 ring-2 ring-emerald-500/20 dark:bg-emerald-950/60 dark:text-emerald-200"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
+                }`}
+              >
+                <Video className="h-4 w-4 shrink-0" />
+                <div>
+                  <p className="font-bold">Online (Google Meet)</p>
+                  <p className="text-[11px] opacity-80">Enables Google Meet links on Schedule &amp; Evaluator view</p>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <div className="sm:col-span-2">
             <button
               type="submit"
               disabled={!canCreateMore || saving}
@@ -353,9 +411,30 @@ export function EventManager({
                     <h3 className="text-base font-bold text-slate-900 dark:text-white">
                       {ev.name}
                     </h3>
-                    <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
-                      Active
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                          ev.evaluation_mode === "online"
+                            ? "bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300"
+                            : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                        }`}
+                      >
+                        {ev.evaluation_mode === "online" ? (
+                          <>
+                            <Video className="h-3 w-3" />
+                            Online · Meet
+                          </>
+                        ) : (
+                          <>
+                            <MapPin className="h-3 w-3" />
+                            Offline
+                          </>
+                        )}
+                      </span>
+                      <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-semibold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                        Active
+                      </span>
+                    </div>
                   </div>
                   {ev.description && (
                     <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-400">

@@ -234,10 +234,12 @@ export function ParticipantUploader({
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
 
     setError(null);
     setSuccess(null);
+    setFileName(file.name);
 
     try {
       const [XLSX, buffer] = await Promise.all([import("xlsx"), file.arrayBuffer()]);
@@ -605,10 +607,12 @@ export function ParticipantUploader({
         <label className="flex cursor-pointer flex-col items-center justify-center text-center">
           <Upload className="h-8 w-8 text-indigo-600 dark:text-indigo-400" />
           <span className="mt-2 text-sm font-semibold text-slate-900 dark:text-white">
-            Click to choose a CSV or Excel (.xlsx) file
+            {fileName
+              ? `Selected file: ${fileName} (click to choose another)`
+              : "Click to choose a CSV or Excel (.xlsx) file"}
           </span>
           <span className="mt-1 text-xs text-slate-500">
-            Supports .csv, .xlsx, and .xls — all columns in your sheet will be displayed
+            Step 1: Choose .csv / .xlsx file → Step 2: Review preview &amp; click Confirm &amp; Upload
           </span>
           <input
             type="file"
@@ -620,18 +624,24 @@ export function ParticipantUploader({
 
         {previewRows.length > 0 && (
           <div className="mt-6 border-t border-slate-200 pt-5 dark:border-slate-800">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                Preview ({previewRows.length} teams from {fileName})
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3.5 dark:border-emerald-900/60 dark:bg-emerald-950/30">
+              <div>
+                <p className="text-sm font-bold text-slate-900 dark:text-white">
+                  Ready to upload: {previewRows.length} teams from {fileName}
+                </p>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  Review the table below, then click <strong>Confirm &amp; Upload Teams</strong> to save.
+                </p>
+              </div>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   disabled={importing}
                   onClick={() => handleSaveImport("add")}
-                  className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
                 >
-                  {importing ? "Saving..." : "Add to Existing Teams"}
+                  <Check className="h-3.5 w-3.5" />
+                  {importing ? "Uploading..." : "Confirm & Upload Teams"}
                 </button>
                 <button
                   type="button"
@@ -639,7 +649,19 @@ export function ParticipantUploader({
                   onClick={() => handleSaveImport("replace")}
                   className="rounded-xl border border-red-300 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300"
                 >
-                  Replace All Teams in Event
+                  Replace All Teams
+                </button>
+                <button
+                  type="button"
+                  disabled={importing}
+                  onClick={() => {
+                    setPreviewRows([]);
+                    setFileName(null);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  Cancel
                 </button>
               </div>
             </div>

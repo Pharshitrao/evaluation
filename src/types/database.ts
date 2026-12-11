@@ -2,6 +2,8 @@ export type UserRole = "admin" | "evaluator";
 
 export type EventStatus = "active" | "archived";
 
+export type EvaluationMode = "offline" | "online";
+
 export type ScoringMode = "points" | "rubric";
 
 export type RubricStatus = "draft" | "published";
@@ -24,6 +26,7 @@ export interface HackathonEvent {
   minutes_per_team: number;
   gap_minutes: number;
   status: EventStatus;
+  evaluation_mode?: EvaluationMode;
   total_rounds?: number;
   current_round?: number;
   conflict_field_key?: string;
@@ -97,6 +100,7 @@ export interface Slot {
   slot_date: string;
   start_time: string;
   end_time: string;
+  meeting_link?: string;
   sort_order: number;
   created_at: string;
 }

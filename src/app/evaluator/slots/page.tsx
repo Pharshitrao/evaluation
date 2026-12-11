@@ -4,6 +4,7 @@ import {
   EvaluatorSlotsList,
   type EvaluatorSlotItem,
 } from "@/components/evaluator/EvaluatorSlotsList";
+import type { EvaluationMode } from "@/types/database";
 
 export default async function EvaluatorSlotsPage() {
   const session = await requireEvaluator();
@@ -20,17 +21,12 @@ export default async function EvaluatorSlotsPage() {
     const [slotsRes, eventsRes, teamsRes, evalsRes] = await Promise.all([
       supabase
         .from("slots")
-        .select(
-          "id, event_id, round_number, team_id, evaluator_id, slot_date, start_time, end_time"
-        )
+        .select("*")
         .in("evaluator_id", evaluatorIds)
         .order("round_number", { ascending: false })
         .order("slot_date", { ascending: true })
         .order("start_time", { ascending: true }),
-      supabase
-        .from("events")
-        .select("id, name, current_round")
-        .in("id", eventIds),
+      supabase.from("events").select("*").in("id", eventIds),
       supabase
         .from("teams")
         .select("id, team_name, project_title")
@@ -60,16 +56,26 @@ export default async function EvaluatorSlotsPage() {
         const evaluation = evalMap.get(s.id);
         const ev = eventMap.get(s.event_id);
 
+        const evaluationMode: EvaluationMode =
+          (ev as { evaluation_mode?: EvaluationMode } | undefined)?.evaluation_mode ===
+          "online"
+            ? "online"
+            : "offline";
+
         return {
           slotId: s.id,
           roundNumber: s.round_number ?? 1,
           eventName: ev?.name ?? "Hackathon Event",
+          evaluationMode,
           teamName: team?.team_name ?? "Assigned Team",
           projectTitle: team?.project_title ?? "",
           slotDate: s.slot_date,
           startTime: s.start_time,
           endTime: s.end_time,
-          meetingLink: evProfile?.meeting_link ?? "",
+          meetingLink:
+            (s as { meeting_link?: string }).meeting_link ||
+            evProfile?.meeting_link ||
+            "",
           totalScore: evaluation ? Number(evaluation.total_score) : null,
           isSubmitted: evaluation?.is_submitted ?? false,
           hasEvaluation: Boolean(evaluation),

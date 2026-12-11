@@ -259,9 +259,20 @@ export function EvaluatorManager({
           </div>
 
           <div className="sm:col-span-2">
-            <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
-              Online Meeting Link
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
+                Google Meet / Online Meeting Link (for Online Evaluation)
+              </label>
+              <a
+                href="https://meet.google.com/new"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-600 hover:underline dark:text-emerald-400"
+              >
+                <ExternalLink className="h-3 w-3" />
+                Create New Google Meet
+              </a>
+            </div>
             <input
               type="url"
               value={meetingLink}

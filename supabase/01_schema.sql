@@ -21,6 +21,7 @@ create table if not exists public.events (
   minutes_per_team integer not null default 10 check (minutes_per_team between 1 and 180),
   gap_minutes integer not null default 2 check (gap_minutes between 0 and 60),
   status text not null default 'active' check (status in ('active', 'archived')),
+  evaluation_mode text not null default 'offline' check (evaluation_mode in ('offline', 'online')),
   total_rounds integer not null default 1 check (total_rounds >= 1),
   current_round integer not null default 1 check (current_round >= 1),
   conflict_field_key text not null default '',
@@ -191,6 +192,7 @@ create table if not exists public.slots (
   slot_date date not null,
   start_time time not null,
   end_time time not null,
+  meeting_link text not null default '',
   sort_order integer not null default 0,
   created_at timestamptz not null default now(),
   unique (event_id, round_number, team_id, evaluator_id)

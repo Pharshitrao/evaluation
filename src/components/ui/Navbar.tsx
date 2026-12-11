@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { Award, LogOut } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { ThemeToggle } from "./ThemeToggle";
@@ -16,7 +15,6 @@ interface NavUser {
  * Top navigation bar shared across HackEval pages with live auth status and sign-out.
  */
 export function Navbar() {
-  const router = useRouter();
   const [navUser, setNavUser] = useState<NavUser | null>(null);
 
   useEffect(() => {
@@ -89,10 +87,12 @@ export function Navbar() {
 
   const handleSignOut = async () => {
     const supabase = createClient();
-    await supabase.auth.signOut();
+    await Promise.allSettled([
+      supabase.auth.signOut(),
+      fetch("/api/auth/logout", { method: "POST" }),
+    ]);
     setNavUser(null);
-    router.push("/");
-    router.refresh();
+    window.location.replace("/");
   };
 
   return (
