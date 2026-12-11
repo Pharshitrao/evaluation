@@ -5,6 +5,8 @@ import { EventSubNav } from "@/components/admin/EventSubNav";
 import { ParticipantUploader } from "@/components/admin/ParticipantUploader";
 import type { Team } from "@/types/database";
 
+export const dynamic = "force-dynamic";
+
 export default async function EventParticipantsPage({
   params,
 }: {

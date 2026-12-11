@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   Check,
   Edit3,
@@ -126,6 +127,7 @@ export function ParticipantUploader({
   initialConflictField?: string;
   initialTeams?: Team[];
 }) {
+  const router = useRouter();
   const [teams, setTeams] = useState<Team[]>(initialTeams ?? []);
   const [previewRows, setPreviewRows] = useState<ParsedTeamRow[]>([]);
   const [fileName, setFileName] = useState<string | null>(null);
@@ -308,17 +310,27 @@ export function ParticipantUploader({
       extra_details: row.extra_details,
     }));
 
-    const { error: insertErr } = await supabase.from("teams").insert(payload);
+    const { data: insertedRows, error: insertErr } = await supabase
+      .from("teams")
+      .insert(payload)
+      .select("*");
 
     if (insertErr) {
       setError(insertErr.message);
     } else {
+      const savedRows = (insertedRows ?? []) as Team[];
+      if (mode === "replace") {
+        setTeams(savedRows);
+      } else if (savedRows.length > 0) {
+        setTeams((prev) => [...prev, ...savedRows]);
+      }
       setSuccess(
-        `${mode === "replace" ? "Replaced list with" : "Added"} ${payload.length} teams (including all extra Excel columns) from ${fileName ?? "file"}.`
+        `Confirmed and saved ${payload.length} teams from ${fileName ?? "file"}!`
       );
       setPreviewRows([]);
       setFileName(null);
       await loadTeams();
+      router.refresh();
     }
     setImporting(false);
   };
