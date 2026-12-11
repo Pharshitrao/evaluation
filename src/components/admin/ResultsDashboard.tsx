@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -284,9 +284,12 @@ export function ResultsDashboard({
     setEditSubmitted(entry ? entry.isSubmitted : row.status === "Submitted");
   };
 
-  const openAdminEdit = (row: LeaderboardRow) => {
+  const openAdminEdit = (row: LeaderboardRow, targetSlotId?: string) => {
     setEditingRow(row);
-    populateModalForJudge(row, row.judgeEntries[0]?.slotId ?? row.slotId ?? "");
+    populateModalForJudge(
+      row,
+      targetSlotId ?? row.judgeEntries[0]?.slotId ?? row.slotId ?? ""
+    );
     setError(null);
   };
 
@@ -727,20 +730,12 @@ export function ResultsDashboard({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredRows.map((row, idx) => (
-                <tr key={row.teamId} className="align-top">
-                  {hasNextRound && (
-                    <td className="px-3 py-3 text-center">
-                      <input
-                        type="checkbox"
-                        checked={selectedTeamIds.has(row.teamId)}
-                        onChange={() => handleToggleTeam(row.teamId)}
-                        aria-label={`Qualify ${row.teamName}`}
-                        className="h-4 w-4 cursor-pointer rounded accent-indigo-600"
-                      />
-                    </td>
-                  )}
-                  <td className="px-4 py-3 font-bold">
+              {filteredRows.map((row, idx) => {
+                const isMultiJudge = row.judgeEntries.length > 1;
+                const rowSpanCount = isMultiJudge ? row.judgeEntries.length + 1 : 1;
+
+                const rankCell = (
+                  <td rowSpan={rowSpanCount} className="px-4 py-3 font-bold">
                     <span
                       className={`inline-flex h-7 w-7 items-center justify-center rounded-full text-xs ${
                         idx === 0
@@ -755,7 +750,10 @@ export function ResultsDashboard({
                       #{idx + 1}
                     </span>
                   </td>
-                  <td className="px-4 py-3">
+                );
+
+                const teamCell = (
+                  <td rowSpan={rowSpanCount} className="px-4 py-3">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <span className="font-semibold text-slate-900 dark:text-white">
                         {row.teamName}
@@ -770,51 +768,184 @@ export function ResultsDashboard({
                       {row.projectTitle}
                     </div>
                   </td>
-                  <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300">
-                    {row.evaluatorName}
+                );
+
+                const qualifyCell = hasNextRound ? (
+                  <td rowSpan={rowSpanCount} className="px-3 py-3 text-center">
+                    <input
+                      type="checkbox"
+                      checked={selectedTeamIds.has(row.teamId)}
+                      onChange={() => handleToggleTeam(row.teamId)}
+                      aria-label={`Qualify ${row.teamName}`}
+                      className="h-4 w-4 cursor-pointer rounded accent-indigo-600"
+                    />
                   </td>
-                  <td className="px-4 py-3">
-                    <span
-                      className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                        row.status === "Submitted"
-                          ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
-                          : row.status === "Draft"
-                          ? "bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
-                          : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
-                      }`}
-                    >
-                      {row.status}
-                    </span>
-                  </td>
-                  {criteria.map((c) => (
-                    <td
-                      key={c.id}
-                      className="px-3 py-3 text-center font-mono text-xs text-slate-700 dark:text-slate-300"
-                    >
-                      {row.criterionScores[c.id] !== undefined
-                        ? row.criterionScores[c.id].toFixed(1)
-                        : "—"}
-                    </td>
-                  ))}
-                  <td className="px-4 py-3 text-right font-bold text-indigo-600 dark:text-indigo-400">
-                    {row.totalScore.toFixed(1)}
-                  </td>
-                  <td className="max-w-xs px-4 py-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-                    {row.feedback || <span className="text-slate-400">No feedback</span>}
-                  </td>
-                  <td className="px-4 py-3 text-right">
-                    <button
-                      type="button"
-                      disabled={!row.slotId}
-                      onClick={() => openAdminEdit(row)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
-                    >
-                      <Edit3 className="h-3.5 w-3.5" />
-                      Edit
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                ) : null;
+
+                if (!isMultiJudge) {
+                  return (
+                    <tr key={row.teamId} className="align-top">
+                      {qualifyCell}
+                      {rankCell}
+                      {teamCell}
+                      <td className="px-4 py-3 text-xs text-slate-600 dark:text-slate-300">
+                        {row.evaluatorName}
+                      </td>
+                      <td className="px-4 py-3">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                            row.status === "Submitted"
+                              ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                              : row.status === "Draft"
+                              ? "bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+                              : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                          }`}
+                        >
+                          {row.status}
+                        </span>
+                      </td>
+                      {criteria.map((c) => (
+                        <td
+                          key={c.id}
+                          className="px-3 py-3 text-center font-mono text-xs text-slate-700 dark:text-slate-300"
+                        >
+                          {row.criterionScores[c.id] !== undefined
+                            ? row.criterionScores[c.id].toFixed(1)
+                            : "—"}
+                        </td>
+                      ))}
+                      <td className="px-4 py-3 text-right font-bold text-indigo-600 dark:text-indigo-400">
+                        {row.totalScore.toFixed(1)}
+                      </td>
+                      <td className="max-w-xs px-4 py-3 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                        {row.feedback || (
+                          <span className="text-slate-400">No feedback</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right">
+                        <button
+                          type="button"
+                          disabled={!row.slotId}
+                          onClick={() => openAdminEdit(row)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          Edit
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                }
+
+                const scoredCount = row.judgeEntries.filter(
+                  (j) => j.evaluationId !== null
+                ).length;
+
+                return (
+                  <Fragment key={row.teamId}>
+                    {row.judgeEntries.map((entry, jIdx) => {
+                      const entryStatus = entry.isSubmitted
+                        ? "Submitted"
+                        : entry.evaluationId
+                        ? "Draft"
+                        : "Pending";
+                      return (
+                        <tr
+                          key={`${row.teamId}-${entry.slotId}-${entry.evaluatorId}`}
+                          className="align-top"
+                        >
+                          {jIdx === 0 && qualifyCell}
+                          {jIdx === 0 && rankCell}
+                          {jIdx === 0 && teamCell}
+                          <td className="px-4 py-2.5 text-xs font-medium text-slate-700 dark:text-slate-200">
+                            {entry.evaluatorName}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                entryStatus === "Submitted"
+                                  ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                                  : entryStatus === "Draft"
+                                  ? "bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+                                  : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                              }`}
+                            >
+                              {entryStatus}
+                            </span>
+                          </td>
+                          {criteria.map((c) => (
+                            <td
+                              key={c.id}
+                              className="px-3 py-2.5 text-center font-mono text-xs text-slate-600 dark:text-slate-300"
+                            >
+                              {entry.evaluationId &&
+                              entry.criterionScores[c.id] !== undefined
+                                ? entry.criterionScores[c.id].toFixed(1)
+                                : "—"}
+                            </td>
+                          ))}
+                          <td className="px-4 py-2.5 text-right font-mono text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            {entry.evaluationId !== null
+                              ? entry.totalScore.toFixed(1)
+                              : "—"}
+                          </td>
+                          <td className="max-w-xs px-4 py-2.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                            {entry.feedback || (
+                              <span className="text-slate-400">No feedback</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => openAdminEdit(row, entry.slotId)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                              Edit
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {/* Average Row across Evaluators */}
+                    <tr className="bg-indigo-50/70 align-middle dark:bg-indigo-950/30">
+                      <td className="px-4 py-2.5 text-xs font-bold text-indigo-700 dark:text-indigo-300">
+                        Average ({scoredCount || row.judgeEntries.length} Judges)
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                            row.status === "Submitted"
+                              ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                              : row.status === "Draft"
+                              ? "bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+                              : "bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300"
+                          }`}
+                        >
+                          {row.status}
+                        </span>
+                      </td>
+                      {criteria.map((c) => (
+                        <td
+                          key={c.id}
+                          className="px-3 py-2.5 text-center font-mono text-xs font-bold text-indigo-700 dark:text-indigo-300"
+                        >
+                          {row.criterionScores[c.id] !== undefined
+                            ? row.criterionScores[c.id].toFixed(1)
+                            : "—"}
+                        </td>
+                      ))}
+                      <td className="px-4 py-2.5 text-right font-bold text-indigo-600 dark:text-indigo-400">
+                        {row.totalScore.toFixed(1)}
+                      </td>
+                      <td className="max-w-xs px-4 py-2.5 text-xs italic text-slate-500 dark:text-slate-400">
+                        Average of {scoredCount || row.judgeEntries.length} evaluator scores
+                      </td>
+                      <td className="px-4 py-2.5 text-right" />
+                    </tr>
+                  </Fragment>
+                );
+              })}
             </tbody>
           </table>
         </div>
