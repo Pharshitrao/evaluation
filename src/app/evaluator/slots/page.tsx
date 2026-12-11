@@ -6,6 +6,8 @@ import {
 } from "@/components/evaluator/EvaluatorSlotsList";
 import type { EvaluationMode } from "@/types/database";
 
+export const dynamic = "force-dynamic";
+
 export default async function EvaluatorSlotsPage() {
   const session = await requireEvaluator();
   const supabase = await createClient();

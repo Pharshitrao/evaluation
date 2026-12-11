@@ -30,16 +30,56 @@ export function EvaluatorSlotsList({
   evaluatorName: string;
   slots: EvaluatorSlotItem[];
 }) {
+  const totalCount = slots.length;
+  const doneCount = slots.filter((s) => s.isSubmitted).length;
+  const remainingCount = totalCount - doneCount;
+  const progressPct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900 sm:text-3xl dark:text-white">
-          Welcome, {evaluatorName}
-        </h1>
-        <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-          Tap any assigned team slot below to view details, join the meeting, and enter
-          scores.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900 sm:text-3xl dark:text-white">
+            Welcome, {evaluatorName}
+          </h1>
+          <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
+            Tap any assigned team slot below to view details, join the meeting, and enter
+            scores.
+          </p>
+        </div>
+        {totalCount > 0 && (
+          <div className="text-right text-xs font-semibold text-slate-600 dark:text-slate-300">
+            {doneCount} of {totalCount} teams completed ({progressPct}%)
+          </div>
+        )}
+      </div>
+
+      {/* Team Evaluation Counts Summary */}
+      <div className="grid grid-cols-3 gap-3">
+        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            To Evaluate (Total)
+          </p>
+          <p className="mt-1 text-2xl font-extrabold text-slate-900 dark:text-white">
+            {totalCount}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 shadow-xs dark:border-emerald-900/60 dark:bg-emerald-950/30">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+            Done (Submitted)
+          </p>
+          <p className="mt-1 text-2xl font-extrabold text-emerald-700 dark:text-emerald-300">
+            {doneCount}
+          </p>
+        </div>
+        <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-4 shadow-xs dark:border-amber-900/60 dark:bg-amber-950/30">
+          <p className="text-[11px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+            Remaining
+          </p>
+          <p className="mt-1 text-2xl font-extrabold text-amber-700 dark:text-amber-300">
+            {remainingCount}
+          </p>
+        </div>
       </div>
 
       {slots.length === 0 ? (

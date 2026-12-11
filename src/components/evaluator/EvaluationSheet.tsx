@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Calendar,
@@ -76,6 +77,7 @@ export function EvaluationSheet({
   initialScores,
   initialBandIds,
 }: EvaluationSheetProps) {
+  const router = useRouter();
   const [started, setStarted] = useState(Boolean(initialEvaluation));
   const [evaluationId, setEvaluationId] = useState<string | null>(
     initialEvaluation?.id ?? null
@@ -350,6 +352,8 @@ export function EvaluationSheet({
     if (ok) {
       isSubmittedRef.current = true;
       setIsSubmitted(true);
+      router.push("/evaluator/slots");
+      router.refresh();
     }
   };
 
